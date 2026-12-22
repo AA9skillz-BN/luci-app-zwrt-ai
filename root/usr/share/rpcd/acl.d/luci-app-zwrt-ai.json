@@ -1,0 +1,15 @@
+{
+	"luci-app-zwrt-ai": {
+		"description": "Grant access to ZWRT Ultra-Light AI Ops Diagnostic Assistant",
+		"read": {
+			"ubus": {
+				"luci.zwrt_ai": [ "get_config", "snapshot" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.zwrt_ai": [ "save_config", "chat" ]
+			}
+		}
+	}
+}

@@ -1,0 +1,7 @@
+config provider 'main'
+	option preset 'deepseek'
+	option endpoint 'https://api.deepseek.com/v1/chat/completions'
+	option model 'deepseek-chat'
+	option api_key ''
+	option timeout_sec '45'
+	option include_snapshot '1'

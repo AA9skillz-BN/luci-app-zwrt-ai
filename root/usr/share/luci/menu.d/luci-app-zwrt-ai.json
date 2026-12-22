@@ -1,0 +1,13 @@
+{
+	"admin/system/zwrt-ai": {
+		"title": "AI 运维诊断",
+		"order": 66,
+		"action": {
+			"type": "view",
+			"path": "zwrt-ai/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-zwrt-ai" ]
+		}
+	}
+}
