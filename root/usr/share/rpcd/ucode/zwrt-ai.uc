@@ -49,6 +49,13 @@ function isLoopbackDns(addr) {
 	return a == '' || a == '127.0.0.1' || a == '::1' || a == '0.0.0.0' || a == 'localhost';
 }
 
+function isGeneralStaticDns(addr) {
+	let a = lc(trim('' + (addr || '')));
+	if (isLoopbackDns(a)) return false;
+	if (substr(a, 0, 1) == '/') return false;
+	return true;
+}
+
 function readWanInfo() {
 	let raw = readfile(sp('/proc/net/route'));
 	if (raw == null)
@@ -87,26 +94,30 @@ function readDnsInfo(c) {
 			let sv = s.server;
 			if (type(sv) == 'array') {
 				for (let item in sv) {
-					if (!isLoopbackDns(item)) static_count++;
+					if (isGeneralStaticDns(item)) static_count++;
 				}
-			} else if (type(sv) == 'string' && !isLoopbackDns(sv)) {
+			} else if (type(sv) == 'string' && isGeneralStaticDns(sv)) {
 				static_count++;
 			}
 		});
 	}
 
-	let autoRaw = readfile(sp('/tmp/resolv.conf.d/resolv.conf.auto'));
-	let resRaw = (autoRaw != null) ? autoRaw : readfile(sp('/etc/resolv.conf'));
+	let resRaw = null;
 	let upstream_count = 0;
-	if (resRaw != null) {
-		for (let ln in split(resRaw, '\n')) {
-			let m = match(trim(ln), /^nameserver[ \t]+([^ \t#]+)/);
-			if (m && !isLoopbackDns(m[1]))
-				upstream_count++;
+	if (noresolv) {
+		upstream_count = static_count;
+	} else {
+		let autoRaw = readfile(sp('/tmp/resolv.conf.d/resolv.conf.auto'));
+		resRaw = (autoRaw != null) ? autoRaw : readfile(sp('/etc/resolv.conf'));
+		if (resRaw != null) {
+			for (let ln in split(resRaw, '\n')) {
+				let m = match(trim(ln), /^nameserver[ \t]+([^ \t#]+)/);
+				if (m && !isLoopbackDns(m[1]))
+					upstream_count++;
+			}
 		}
-	}
-	if (noresolv && static_count > 0)
 		upstream_count += static_count;
+	}
 
 	let running = false;
 	let saw_pid_file = false;

@@ -314,7 +314,7 @@ html.dark .zai-card {
 .zai-radar-sub { font-size: 10px; fill: var(--zw-text-muted, #64748b); }
 
 .zai-radar-pt { cursor: pointer; outline: none; }
-.zai-radar-pt:focus-visible .zai-radar-dot { stroke-width: 3; }
+.zai-radar-pt:focus-visible .zai-radar-dot { stroke: var(--zw-accent, #2563eb); stroke-width: 3; }
 .zai-radar-dot { stroke: #fff; stroke-width: 1.5; }
 .zai-radar-pt.is-ok .zai-radar-dot { fill: var(--zw-ok, #10b981); }
 .zai-radar-pt.is-warn .zai-radar-dot { fill: var(--zw-warn, #d97706); }

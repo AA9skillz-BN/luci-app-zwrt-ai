@@ -30,6 +30,8 @@ class ZwrtAiTests(unittest.TestCase):
         self.assertIn(':root[data-theme="dark"] .zai-drawer', css)
         self.assertIn("prefers-reduced-motion: reduce", css)
         self.assertIn('html[data-aurora-motion="off"]', css)
+        # Final review fix (Important #6): focus ring on radar dot must use visible accent stroke, not white
+        self.assertIn("stroke: var(--zw-accent", css)
 
         drawer_js = (ROOT / "htdocs/luci-static/resources/zwrt-ai/drawer.js").read_text(encoding="utf-8")
         self.assertIn("'require baseclass'", drawer_js)
@@ -47,6 +49,9 @@ class ZwrtAiTests(unittest.TestCase):
         self.assertIn("127.0.0.1", uc)
         self.assertIn("type(c.foreach) == 'function'", uc)
         self.assertIn("version: '1.1.0'", uc)
+        # Final review fix (Important #1): noresolv=1 uses only static_count and skips /domain/ rules
+        self.assertIn("substr(a, 0, 1) == '/'", uc)
+        self.assertIn("if (noresolv)", uc)
 
         if NODE:
             for rel in (
@@ -213,6 +218,21 @@ print(sprintf('%J\\n', {{ cfg, bad, snap, chat }}));
             out2 = json.loads(res2.stdout)
             self.assertEqual(out2["snap"]["snapshot"]["dns"]["upstream_count"], 0)
 
+            # Final review fix (Important #1): noresolv=1 ignores resolv.conf.auto and skips /domain/ server entries
+            (sr / "tmp/resolv.conf.d/resolv.conf.auto").write_text("nameserver 223.5.5.5\nnameserver 119.29.29.29\n", encoding="utf-8")
+            (lib / "uci.uc").write_text(
+                (lib / "uci.uc").read_text(encoding="utf-8").replace(
+                    "dhcp: { dns0: { '.type': 'dnsmasq', port: '53' } }",
+                    "dhcp: { dns0: { '.type': 'dnsmasq', port: '53', noresolv: '1', server: ['/lan/', '127.0.0.1', '8.8.8.8'] } }",
+                ),
+                encoding="utf-8",
+            )
+            res3 = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ, ZWRT_AI_SYSROOT=str(sr)))
+            self.assertEqual(res3.returncode, 0, res3.stderr + res3.stdout)
+            out3 = json.loads(res3.stdout)
+            self.assertEqual(out3["snap"]["snapshot"]["dns"]["upstream_count"], 1)
+            self.assertNotIn("8.8.8.8", json.dumps(out3["snap"]["snapshot"]))
+
     @unittest.skipUnless(NODE, "node required")
     def test_v110_js_health_radar_and_bullet_scores(self):
         js_path = (ROOT / "htdocs/luci-static/resources/zwrt-ai/drawer.js").as_posix()
@@ -296,9 +316,22 @@ assert.strictEqual(dKey.turboacc.score, 55);
 assert.strictEqual(dKey.thermal.score, 48);
 assert.strictEqual(dKey.storage.score, 65);
 
-// 4) XSS escaping + radar accessibility attributes
+// 4) XSS escaping + radar accessibility attributes + widened viewBox (Important #7)
 const xssSvg = mod.renderHealthRadarSvg(goodM, {{ title: '<script>alert(1)</script>' }});
 assert.ok(xssSvg.includes('tabindex="0"') && xssSvg.includes('role="button"') && !xssSvg.includes('<script>'));
+assert.ok(xssSvg.includes('viewBox="0 0 304 240"'), 'radar viewBox should be 304x240 for CJK margin');
+
+// 5) Final review fix (Important #5): empty string / boolean values must NOT coerce to 0
+const blankM = mod.computeHealthScores({{
+  modem_5g: {{ pdp_active: true, band: 'N78', rsrp: '', sinr: '', modem_temp_c: '' }},
+  fan: {{ mode: 'auto', cpu_temp_c: '' }},
+  storage: {{ total_kb: 100000, free_kb: '', used_pct: false }},
+  memory: {{ MemTotal: 0, MemAvailable: 0 }}
+}});
+const bKey = Object.fromEntries(blankM.axes.map(a => [a.key, a]));
+assert.strictEqual(bKey.wan_5g.score, 100, 'blank rsrp/sinr must not coerce to 0');
+assert.strictEqual(bKey.thermal.status, 'na', 'blank cpu_temp_c/modem_temp_c must be na, not 0.0C');
+assert.strictEqual(bKey.storage.status, 'na', 'blank free_kb and false used_pct must be na, not 0KB');
 console.log('ai-viz-ok');
 """
         res = subprocess.run([NODE, "-e", script], capture_output=True, text=True)

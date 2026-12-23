@@ -32,6 +32,13 @@ function clamp(v, lo, hi) {
 	return Math.max(lo, Math.min(hi, v));
 }
 
+function toFiniteNum(v) {
+	if (v == null || typeof v === 'boolean') return null;
+	if (typeof v === 'string' && v.trim() === '') return null;
+	var n = Number(v);
+	return isFinite(n) ? n : null;
+}
+
 function scoreStatus(sc) {
 	if (sc == null || !isFinite(sc)) return 'na';
 	if (sc >= 80) return 'ok';
@@ -66,8 +73,8 @@ function computeHealthScores(snap) {
 	if (fm) {
 		if (fm.pdp_active) {
 			var wSc = 100;
-			var sinr = (fm.sinr != null && isFinite(Number(fm.sinr))) ? Number(fm.sinr) : null;
-			var rsrp = (fm.rsrp != null && isFinite(Number(fm.rsrp))) ? Number(fm.rsrp) : null;
+			var sinr = toFiniteNum(fm.sinr);
+			var rsrp = toFiniteNum(fm.rsrp);
 			if (sinr != null) {
 				if (sinr < 3) wSc -= 40;
 				else if (sinr < 10) wSc -= 18;
@@ -164,8 +171,8 @@ function computeHealthScores(snap) {
 	}
 
 	// 5. Thermal
-	var cpuT = (s.fan && s.fan.cpu_temp_c != null && isFinite(Number(s.fan.cpu_temp_c))) ? Number(s.fan.cpu_temp_c) : null;
-	var modT = (fm && fm.modem_temp_c != null && isFinite(Number(fm.modem_temp_c))) ? Number(fm.modem_temp_c) : null;
+	var cpuT = toFiniteNum(s.fan && s.fan.cpu_temp_c);
+	var modT = toFiniteNum(fm && fm.modem_temp_c);
 	var peakT = null;
 	if (cpuT != null && modT != null) peakT = Math.max(cpuT, modT);
 	else if (cpuT != null) peakT = cpuT;
@@ -189,9 +196,11 @@ function computeHealthScores(snap) {
 	// 6. Storage & Memory
 	var stg = (s.storage && typeof s.storage === 'object') ? s.storage : null;
 	var mem = (s.memory && typeof s.memory === 'object') ? s.memory : null;
-	var hasOv = !!(stg && (stg.free_kb != null || stg.used_pct != null));
-	var memTot = Number(mem && mem.MemTotal || 0) || 0;
-	var memAvail = Number(mem && mem.MemAvailable || 0) || 0;
+	var fkb = toFiniteNum(stg && stg.free_kb);
+	var upct = toFiniteNum(stg && stg.used_pct);
+	var hasOv = (fkb != null || upct != null);
+	var memTot = toFiniteNum(mem && mem.MemTotal) || 0;
+	var memAvail = toFiniteNum(mem && mem.MemAvailable) || 0;
 	var hasMem = memTot > 0;
 	if (!hasOv && !hasMem) {
 		pushAxis('storage', '存储与内存', null, '未采集');
@@ -199,8 +208,6 @@ function computeHealthScores(snap) {
 		var stSc = 100;
 		var stParts = [];
 		if (hasOv) {
-			var fkb = (stg.free_kb != null && isFinite(Number(stg.free_kb))) ? Number(stg.free_kb) : null;
-			var upct = (stg.used_pct != null && isFinite(Number(stg.used_pct))) ? Number(stg.used_pct) : null;
 			if (fkb != null && fkb < 5120) stSc -= 55;
 			else if (fkb != null && fkb < 15360) stSc -= 35;
 			else if (upct != null && upct >= 90) stSc -= 25;
@@ -237,8 +244,8 @@ function computeHealthScores(snap) {
 
 function renderHealthRadarSvg(model, opts) {
 	var m = model || computeHealthScores({});
-	var cx = 140;
-	var cy = 118;
+	var cx = 152;
+	var cy = 120;
 	var R = 74;
 	var rings = [ 0.33, 0.66, 1.0 ];
 	var grid = '';
@@ -274,8 +281,8 @@ function renderHealthRadarSvg(model, opts) {
 
 		var lp = ptAt(i, 1.24);
 		var anchor = Math.abs(Math.cos(lp.ang)) < 0.25 ? 'middle' : (Math.cos(lp.ang) > 0 ? 'start' : 'end');
-		var lx = clamp(lp.x, 8, 272);
-		var ly = clamp(lp.y + 4, 14, 228);
+		var lx = clamp(lp.x, 6, 298);
+		var ly = clamp(lp.y + 4, 14, 232);
 		var aria = ax.label + '：' + (ax.score != null ? (ax.score + '分') : '未采集') + '，' + ax.detail + '，按回车向 AI 提问';
 		vertices += '<g class="zai-radar-pt is-' + escHtml(ax.status) + '" tabindex="0" role="button" data-axis="' + escHtml(ax.key) + '" aria-label="' + escHtml(aria) + '">' +
 			'<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="5" class="zai-radar-dot"/>' +
@@ -286,7 +293,7 @@ function renderHealthRadarSvg(model, opts) {
 	var scoreTxt = m.overall != null ? String(m.overall) : '--';
 	var subTxt = m.overall != null ? '综合健康' : '未采集';
 	var titleTxt = (opts && opts.title) ? String(opts.title) : '6 维本地健康雷达图';
-	return '<svg class="zai-radar-svg is-' + escHtml(m.status) + '" viewBox="0 0 280 236" role="img" aria-label="' + escHtml(titleTxt + '：综合 ' + scoreTxt) + '">' +
+	return '<svg class="zai-radar-svg is-' + escHtml(m.status) + '" viewBox="0 0 304 240" role="img" aria-label="' + escHtml(titleTxt + '：综合 ' + scoreTxt) + '">' +
 		grid + axisLines +
 		'<polygon points="' + polyPts.join(' ') + '" class="zai-radar-poly is-' + escHtml(m.status) + '"/>' +
 		'<text x="' + cx + '" y="' + (cy + 3) + '" text-anchor="middle" class="zai-radar-score is-' + escHtml(m.status) + '">' + escHtml(scoreTxt) + '</text>' +
