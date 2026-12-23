@@ -28,12 +28,34 @@ return view.extend({
 			var link = document.createElement('link');
 			link.id = 'zwrt-ai-css';
 			link.rel = 'stylesheet';
-			link.href = L.resource('zwrt-ai/ai.css') + '?v=1.0.0';
+			link.href = L.resource('zwrt-ai/ai.css') + '?v=1.1.0';
 			document.head.appendChild(link);
 		}
 
 		var cfg = (loaded && loaded[0]) || {};
 		var snapRes = (loaded && loaded[1]) || {};
+		var curSnap = (snapRes && snapRes.snapshot) || {};
+		var snapPre = E('pre', { 'class': 'zai-snap-pre' }, JSON.stringify(curSnap, null, 2));
+		var healthHost = E('div', { 'class': 'zai-card zai-health-card' });
+
+		function paintHealth() {
+			healthHost.innerHTML = '';
+			healthHost.appendChild(aiDrawer.renderHealthPanel(curSnap, {
+				mode: 'full',
+				onAskAxis: function(ax) { aiDrawer.open(ax.prompt); },
+				onRefresh: function() {
+					callSnapshot().then(function(r) {
+						if (r && r.ok && r.snapshot) {
+							curSnap = r.snapshot;
+							snapPre.textContent = JSON.stringify(curSnap, null, 2);
+							paintHealth();
+							if (window.zwToast) window.zwToast('已刷新本地 6 维健康快照', 'ok');
+						}
+					}).catch(function() {});
+				}
+			}));
+		}
+		paintHealth();
 
 		var presetSel = E('select', { 'class': 'cbi-input-select' }, Object.keys(PRESETS).map(function(k) {
 			return E('option', { 'value': k, 'selected': k === (cfg.preset || 'deepseek') ? 'selected' : null }, PRESETS[k].label);
@@ -89,6 +111,8 @@ return view.extend({
 				])
 			]),
 
+			healthHost,
+
 			E('section', { 'class': 'zai-grid' }, [
 				E('article', { 'class': 'zai-card' }, [
 					E('h4', {}, '模型与 API 端点配置'),
@@ -117,7 +141,7 @@ return view.extend({
 
 				E('article', { 'class': 'zai-card' }, [
 					E('h4', {}, '当前脱敏诊断快照预览（发送给 AI 的精确数据）'),
-					E('pre', { 'class': 'zai-snap-pre' }, JSON.stringify(snapRes.snapshot || {}, null, 2))
+					snapPre
 				])
 			])
 		]);

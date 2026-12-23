@@ -1,6 +1,6 @@
 'use strict';
 
-import { readfile, writefile, unlink, popen, access } from 'fs';
+import { readfile, writefile, unlink, popen, access, glob } from 'fs';
 import { cursor } from 'uci';
 
 const SYSROOT = getenv('ZWRT_AI_SYSROOT') || '';
@@ -44,8 +44,155 @@ function redactText(s) {
 	return out;
 }
 
+function isLoopbackDns(addr) {
+	let a = lc(trim('' + (addr || '')));
+	return a == '' || a == '127.0.0.1' || a == '::1' || a == '0.0.0.0' || a == 'localhost';
+}
+
+function readWanInfo() {
+	let raw = readfile(sp('/proc/net/route'));
+	if (raw == null)
+		return { probed: false, default_route: false, default_iface: '', carrier_up: null };
+	let lines = split(raw, '\n');
+	for (let i = 1; i < length(lines); i++) {
+		let ln = trim(lines[i]);
+		if (!length(ln)) continue;
+		let cols = split(ln, /[ \t]+/);
+		if (length(cols) >= 4 && cols[1] == '00000000') {
+			let fl = hex(cols[3]);
+			if (fl == fl && (fl & 1) != 0) {
+				let iface = '' + cols[0];
+				let op = readTrim('/sys/class/net/' + iface + '/operstate');
+				let up = (op == 'up' || op == 'unknown') ? true : (op == 'down' ? false : null);
+				return { probed: true, default_route: true, default_iface: iface, carrier_up: up };
+			}
+		}
+	}
+	return { probed: true, default_route: false, default_iface: '', carrier_up: null };
+}
+
+function readDnsInfo(c) {
+	let port_enabled = true;
+	let noresolv = false;
+	let static_count = 0;
+	let seen_uci = false;
+	if (type(c.foreach) == 'function') {
+		c.foreach('dhcp', 'dnsmasq', function(s) {
+			if (seen_uci) return;
+			seen_uci = true;
+			if ('' + (s.port ?? '') == '0')
+				port_enabled = false;
+			if ('' + (s.noresolv ?? '') == '1')
+				noresolv = true;
+			let sv = s.server;
+			if (type(sv) == 'array') {
+				for (let item in sv) {
+					if (!isLoopbackDns(item)) static_count++;
+				}
+			} else if (type(sv) == 'string' && !isLoopbackDns(sv)) {
+				static_count++;
+			}
+		});
+	}
+
+	let autoRaw = readfile(sp('/tmp/resolv.conf.d/resolv.conf.auto'));
+	let resRaw = (autoRaw != null) ? autoRaw : readfile(sp('/etc/resolv.conf'));
+	let upstream_count = 0;
+	if (resRaw != null) {
+		for (let ln in split(resRaw, '\n')) {
+			let m = match(trim(ln), /^nameserver[ \t]+([^ \t#]+)/);
+			if (m && !isLoopbackDns(m[1]))
+				upstream_count++;
+		}
+	}
+	if (noresolv && static_count > 0)
+		upstream_count += static_count;
+
+	let running = false;
+	let saw_pid_file = false;
+	let pidFiles = [];
+	let g1 = glob(sp('/var/run/dnsmasq/*.pid'));
+	let g2 = glob(sp('/tmp/run/dnsmasq/*.pid'));
+	if (type(g1) == 'array') { for (let p in g1) push(pidFiles, p); }
+	if (type(g2) == 'array') { for (let p in g2) push(pidFiles, p); }
+	for (let pf in pidFiles) {
+		saw_pid_file = true;
+		let ptxt = readfile(pf);
+		let pstr = ptxt != null ? trim(ptxt) : '';
+		if (match(pstr, /^[0-9]+$/)) {
+			if (SYSROOT || access('/proc/' + pstr + '/comm', 'r')) {
+				running = true;
+				break;
+			}
+		}
+	}
+
+	let probed = (resRaw != null || saw_pid_file || seen_uci || !SYSROOT);
+	return { probed, running, port_enabled, upstream_count };
+}
+
+function readFirewallInfo(c, ctMax) {
+	let fw4_present = !!access(sp('/usr/sbin/fw4'), 'x')
+		|| !!access(sp('/sbin/fw4'), 'x')
+		|| !!access(sp('/etc/config/firewall'), 'r');
+	let syn_flood = null;
+	if (type(c.foreach) == 'function') {
+		let seen_fw = false;
+		c.foreach('firewall', 'defaults', function(s) {
+			if (seen_fw) return;
+			seen_fw = true;
+			let v = (s.synflood_protect != null)
+				? ('' + s.synflood_protect)
+				: ((s.syn_flood != null) ? ('' + s.syn_flood) : '0');
+			syn_flood = (v == '1');
+		});
+	}
+	let probed = (fw4_present || ctMax > 0 || syn_flood != null);
+	return { probed, fw4_present, syn_flood };
+}
+
+function readStorageInfo() {
+	if (SYSROOT) {
+		let raw = readTrim('/tmp/mock-overlay-df');
+		if (length(raw)) {
+			let cols = split(raw, /[ \t]+/);
+			if (length(cols) >= 2 && match(cols[0], /^[0-9]+$/) && match(cols[1], /^[0-9]+$/)) {
+				let tot = int(cols[0]);
+				let fr = int(cols[1]);
+				if (tot == tot && fr == fr && tot > 0) {
+					let used = tot > fr ? (tot - fr) : 0;
+					return { total_kb: tot, free_kb: fr, used_pct: int((used * 100) / tot) };
+				}
+			}
+		}
+		return { total_kb: null, free_kb: null, used_pct: null };
+	}
+	let fd = popen('df -Pk /overlay 2>/dev/null || df -Pk / 2>/dev/null', 'r');
+	if (!fd)
+		return { total_kb: null, free_kb: null, used_pct: null };
+	let out = fd.read('all') || '';
+	fd.close();
+	let lines = split(trim(out), '\n');
+	if (length(lines) >= 2) {
+		let cols = split(trim(lines[1]), /[ \t]+/);
+		if (length(cols) >= 4 && match(cols[1], /^[0-9]+$/) && match(cols[3], /^[0-9]+$/)) {
+			let tot = int(cols[1]);
+			let fr = int(cols[3]);
+			if (tot == tot && fr == fr && tot > 0) {
+				let used = tot > fr ? (tot - fr) : 0;
+				return { total_kb: tot, free_kb: fr, used_pct: int((used * 100) / tot) };
+			}
+		}
+	}
+	return { total_kb: null, free_kb: null, used_pct: null };
+}
+
 function collectSanitizedSnapshot() {
 	let c = cursor();
+	let ctCount = int(readTrim('/proc/sys/net/netfilter/nf_conntrack_count') || '0');
+	let ctMax = int(readTrim('/proc/sys/net/netfilter/nf_conntrack_max') || '0');
+	if (ctCount != ctCount) ctCount = 0;
+	if (ctMax != ctMax) ctMax = 0;
 	let snap = {
 		device: {
 			board: readTrim('/tmp/sysinfo/board_name') || 'generic',
@@ -55,9 +202,13 @@ function collectSanitizedSnapshot() {
 		},
 		memory: {},
 		conntrack: {
-			count: int(readTrim('/proc/sys/net/netfilter/nf_conntrack_count') || '0'),
-			max: int(readTrim('/proc/sys/net/netfilter/nf_conntrack_max') || '0')
+			count: ctCount,
+			max: ctMax
 		},
+		wan: readWanInfo(),
+		dns: readDnsInfo(c),
+		firewall: readFirewallInfo(c, ctMax),
+		storage: readStorageInfo(),
 		turboacc: {
 			fastpath: '' + (c.get('turboacc', 'config', 'fastpath') || 'disabled'),
 			hw_offload: (c.get('turboacc', 'config', 'fastpath_fo_hw') == '1'),
@@ -137,7 +288,7 @@ const methods = {
 			let key = '' + (c.get('zwrt_ai', 'main', 'api_key') || '');
 			return {
 				ok: true,
-				version: '1.0.0',
+				version: '1.1.0',
 				preset: '' + (c.get('zwrt_ai', 'main', 'preset') || 'deepseek'),
 				endpoint: '' + (c.get('zwrt_ai', 'main', 'endpoint') || 'https://api.deepseek.com/v1/chat/completions'),
 				model: '' + (c.get('zwrt_ai', 'main', 'model') || 'deepseek-chat'),

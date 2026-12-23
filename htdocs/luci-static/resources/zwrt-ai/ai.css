@@ -218,3 +218,232 @@ html.dark .zai-card {
 	font-size: 12px;
 	font-family: var(--zw-font-mono, monospace);
 }
+
+/* 6-Axis Local Health Radar & Bullet Score Bars */
+.zai-drawer-health {
+	padding: 10px 16px 0;
+	flex: 0 0 auto;
+}
+
+.zai-health {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.zai-health.is-compact {
+	padding: 10px 12px;
+	border-radius: 12px;
+	background: rgba(148, 163, 184, 0.08);
+	border: 1px solid var(--zw-border, rgba(15, 23, 42, 0.09));
+}
+
+.zai-health-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.zai-health-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	font-size: 14px;
+}
+
+.zai-health-pill {
+	padding: 2px 9px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	background: rgba(148, 163, 184, 0.16);
+}
+
+.zai-health-pill.is-ok { background: rgba(16, 185, 129, 0.15); color: var(--zw-ok, #059669); }
+.zai-health-pill.is-warn { background: rgba(245, 158, 11, 0.18); color: var(--zw-warn, #d97706); }
+.zai-health-pill.is-bad { background: rgba(239, 68, 68, 0.16); color: var(--zw-danger, #dc2626); }
+
+.zai-health-body {
+	display: grid;
+	grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+	gap: 16px;
+	align-items: center;
+}
+
+.zai-health-body.is-compact {
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	max-height: 44vh;
+	overflow-y: auto;
+}
+
+.zai-radar-host {
+	display: flex;
+	justify-content: center;
+	align-items: center;
+}
+
+.zai-radar-svg {
+	width: 100%;
+	max-width: 280px;
+	height: auto;
+	display: block;
+}
+
+.zai-health.is-compact .zai-radar-svg {
+	max-width: 210px;
+}
+
+.zai-radar-ring { fill: none; stroke: rgba(148, 163, 184, 0.28); stroke-width: 1; }
+.zai-radar-axis { stroke: rgba(148, 163, 184, 0.24); stroke-width: 1; stroke-dasharray: 3 3; }
+
+.zai-radar-poly { stroke-width: 2; fill-opacity: 0.2; transition: all 0.25s ease; }
+.zai-radar-poly.is-ok { fill: var(--zw-ok, #10b981); stroke: var(--zw-ok, #059669); }
+.zai-radar-poly.is-warn { fill: var(--zw-warn, #f59e0b); stroke: var(--zw-warn, #d97706); }
+.zai-radar-poly.is-bad { fill: var(--zw-danger, #ef4444); stroke: var(--zw-danger, #dc2626); }
+.zai-radar-poly.is-na { fill: rgba(148, 163, 184, 0.25); stroke: rgba(148, 163, 184, 0.65); stroke-dasharray: 4 3; }
+
+.zai-radar-score { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; fill: currentColor; }
+.zai-radar-score.is-ok { fill: var(--zw-ok, #059669); }
+.zai-radar-score.is-warn { fill: var(--zw-warn, #d97706); }
+.zai-radar-score.is-bad { fill: var(--zw-danger, #dc2626); }
+.zai-radar-sub { font-size: 10px; fill: var(--zw-text-muted, #64748b); }
+
+.zai-radar-pt { cursor: pointer; outline: none; }
+.zai-radar-pt:focus-visible .zai-radar-dot { stroke-width: 3; }
+.zai-radar-dot { stroke: #fff; stroke-width: 1.5; }
+.zai-radar-pt.is-ok .zai-radar-dot { fill: var(--zw-ok, #10b981); }
+.zai-radar-pt.is-warn .zai-radar-dot { fill: var(--zw-warn, #d97706); }
+.zai-radar-pt.is-bad .zai-radar-dot { fill: var(--zw-danger, #dc2626); }
+.zai-radar-pt.is-na .zai-radar-dot { fill: transparent; stroke: rgba(148, 163, 184, 0.8); stroke-dasharray: 2 2; }
+.zai-radar-lbl { font-size: 11px; font-weight: 600; fill: currentColor; }
+
+.zai-bullets {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.zai-b-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.zai-b-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	font-size: 12.5px;
+	font-weight: 600;
+}
+
+.zai-b-name {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.zai-b-ico {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	border-radius: 999px;
+	font-style: normal;
+	font-size: 10px;
+	font-weight: 800;
+	background: rgba(148, 163, 184, 0.22);
+}
+
+.zai-b-ico.is-ok { background: rgba(16, 185, 129, 0.16); color: var(--zw-ok, #059669); }
+.zai-b-ico.is-warn { background: rgba(245, 158, 11, 0.2); color: var(--zw-warn, #d97706); }
+.zai-b-ico.is-bad { background: rgba(239, 68, 68, 0.18); color: var(--zw-danger, #dc2626); }
+
+.zai-b-score { font-variant-numeric: tabular-nums; font-size: 12px; }
+.zai-b-score.is-ok { color: var(--zw-ok, #059669); }
+.zai-b-score.is-warn { color: var(--zw-warn, #d97706); }
+.zai-b-score.is-bad { color: var(--zw-danger, #dc2626); }
+.zai-b-score.is-na { color: var(--zw-text-muted, #64748b); }
+
+.zai-b-track {
+	position: relative;
+	height: 8px;
+	border-radius: 999px;
+	overflow: hidden;
+	display: flex;
+	background: rgba(148, 163, 184, 0.14);
+}
+
+.zai-b-zone.is-z1 { width: 50%; background: rgba(239, 68, 68, 0.12); }
+.zai-b-zone.is-z2 { width: 30%; background: rgba(245, 158, 11, 0.12); }
+.zai-b-zone.is-z3 { width: 20%; background: rgba(16, 185, 129, 0.12); }
+
+.zai-b-target {
+	position: absolute;
+	left: 80%;
+	top: 0;
+	bottom: 0;
+	width: 1.5px;
+	background: rgba(100, 116, 139, 0.55);
+}
+
+.zai-b-fill {
+	position: absolute;
+	left: 0;
+	top: 1px;
+	bottom: 1px;
+	border-radius: 999px;
+	transition: width 0.28s ease;
+}
+
+.zai-b-fill.is-ok { background: var(--zw-ok, #10b981); }
+.zai-b-fill.is-warn { background: var(--zw-warn, #d97706); }
+.zai-b-fill.is-bad { background: var(--zw-danger, #dc2626); }
+
+.zai-b-foot {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+	font-size: 11.5px;
+	color: var(--zw-text-muted, #64748b);
+}
+
+.zai-b-det {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.zai-b-ask {
+	flex: 0 0 auto;
+	padding: 1px 8px;
+	border-radius: 999px;
+	border: 1px solid rgba(37, 99, 235, 0.3);
+	background: rgba(37, 99, 235, 0.08);
+	color: var(--zw-accent, #2563eb);
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+@media (max-width: 720px) {
+	.zai-health-body {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.zai-radar-poly,
+	.zai-b-fill { transition: none !important; }
+}
+
+html[data-aurora-motion="off"] .zai-radar-poly,
+html[data-aurora-motion="off"] .zai-b-fill { transition: none !important; }
