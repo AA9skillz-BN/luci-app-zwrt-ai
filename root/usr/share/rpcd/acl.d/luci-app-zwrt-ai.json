@@ -8,7 +8,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.zwrt_ai": [ "save_config", "chat" ]
+				"luci.zwrt_ai": [ "save_config", "chat", "chat_start", "chat_poll", "chat_cancel", "test_connection" ]
 			}
 		}
 	}

@@ -19,10 +19,21 @@ class ZwrtAiTests(unittest.TestCase):
     def test_package_layout_contracts_and_syntax(self):
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn("PKG_NAME:=luci-app-zwrt-ai", makefile)
-        self.assertIn("PKG_VERSION:=1.1.0", makefile)
+        self.assertIn("PKG_VERSION:=1.2.0", makefile)
+        self.assertIn("+ucode-mod-fs", makefile)
+        self.assertIn("+ucode-mod-uci", makefile)
         self.assertIn("PKGARCH:=all", makefile)
         self.assertNotIn("python3", makefile)
         self.assertNotIn("$$f", makefile)
+
+        menu = json.loads((ROOT / "root/usr/share/luci/menu.d/luci-app-zwrt-ai.json").read_text(encoding="utf-8"))
+        self.assertIn("admin/system/zwrt-ai", menu)
+        acl = json.loads((ROOT / "root/usr/share/rpcd/acl.d/luci-app-zwrt-ai.json").read_text(encoding="utf-8"))
+        self.assertEqual(acl["luci-app-zwrt-ai"]["read"]["ubus"]["luci.zwrt_ai"], ["get_config", "snapshot"])
+        for w_meth in ("save_config", "chat", "chat_start", "chat_poll", "chat_cancel", "test_connection"):
+            self.assertIn(w_meth, acl["luci-app-zwrt-ai"]["write"]["ubus"]["luci.zwrt_ai"])
+        keep_txt = (ROOT / "root/lib/upgrade/keep.d/luci-app-zwrt-ai").read_text(encoding="utf-8")
+        self.assertIn("/etc/config/zwrt_ai", keep_txt)
 
         css = (ROOT / "htdocs/luci-static/resources/zwrt-ai/ai.css").read_text(encoding="utf-8")
         clean_css = re.sub(r"/\*[\s\S]*?\*/", "", css)
@@ -44,11 +55,27 @@ class ZwrtAiTests(unittest.TestCase):
         uc = (ROOT / "root/usr/share/rpcd/ucode/zwrt-ai.uc").read_text(encoding="utf-8")
         self.assertNotIn("(?:", uc)
         self.assertNotIn("/\\x00/", uc)
-        self.assertIn("'-K', cfgFile", uc, "API key must go via 0600 curl config, never argv")
+        # RF-1: musl POSIX ERE & ucode C runtime hygiene
+        self.assertNotRegex(uc, r"/[^/\n]*\\[bsdw]", "zwrt-ai.uc must not use GNU regex escapes \\b/\\s/\\d/\\w on musl")
+        for js_meth in (".toUpperCase(", ".toLowerCase(", ".startsWith(", ".endsWith(", ".includes("):
+            self.assertNotIn(js_meth, uc)
+        self.assertNotIn("writefile(bodyFile", uc, "writefile 3rd arg is byte limit, not mode! Use open('wx', 384)")
+        self.assertNotIn("writefile(cfgFile", uc, "writefile 3rd arg is byte limit, not mode! Use open('wx', 384)")
+        self.assertNotIn("dmesg -l", uc, "BusyBox dmesg does not support -l flag")
+        self.assertIn("open(", uc)
+        self.assertIn("384", uc, "0o600 decimal mode required for secret temp files")
+        self.assertIn("--max-redirs", uc)
+        self.assertIn("--proto", uc)
+        self.assertIn("--max-filesize", uc)
+        self.assertIn("<router_telemetry_json_untrusted>", uc)
+        self.assertIn("chat_start", uc)
+        self.assertIn("chat_poll", uc)
+        self.assertIn("chat_cancel", uc)
+        self.assertIn("test_connection", uc)
         self.assertIn("synflood_protect", uc)
         self.assertIn("127.0.0.1", uc)
         self.assertIn("type(c.foreach) == 'function'", uc)
-        self.assertIn("version: '1.1.0'", uc)
+        self.assertIn("version: '1.2.0'", uc)
         # Final review fix (Important #1): noresolv=1 uses only static_count and skips /domain/ rules
         self.assertIn("substr(a, 0, 1) == '/'", uc)
         self.assertIn("if (noresolv)", uc)
@@ -107,10 +134,13 @@ class ZwrtAiTests(unittest.TestCase):
 let store = {
 	zwrt_ai: { main: { '.type': 'provider', preset: 'deepseek', endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat', api_key: 'sk-super-secret-998877', timeout_sec: '45', include_snapshot: '1' } },
 	turboacc: { config: { fastpath: 'flow_offloading', fastpath_fo_hw: '1', fullcone: '1' } },
-	zwrt_fancontrol: { settings: { mode: 'auto' } },
+	zwrt_fancontrol: { main: { mode: 'auto' } },
+	zwrt_wizard: { main: { '.type': 'wizard', completed: '0', role: 'main' } },
 	firewall: { cfg01: { '.type': 'defaults', synflood_protect: '1' } },
 	dhcp: { dns0: { '.type': 'dnsmasq', port: '53' } }
 };
+let commitOk = true;
+export function setCommitOk(v) { commitOk = v; };
 export function cursor() {
 	return {
 		get: (p, s, o) => (store[p] && store[p][s]) ? store[p][s][o] : null,
@@ -130,36 +160,43 @@ export function cursor() {
 				}
 			}
 		},
-		commit: () => true
+		commit: () => commitOk
 	};
 };
 """,
                 encoding="utf-8",
             )
+            now_ts = int(__import__("time").time())
             sr = root / "sr"
             for rel, txt in (
                 ("tmp/sysinfo/board_name", "airpi,ap3000m\n"),
                 ("tmp/sysinfo/model", "AirPi AP3000M\n"),
                 ("proc/uptime", "3600.00 3500.00\n"),
                 ("proc/loadavg", "0.10 0.08 0.05 1/80 12\n"),
+                ("proc/stat", "cpu  100 10 50 800 20 0 0 0\ncpu0 50 5 25 400 10 0 0 0\ncpu1 50 5 25 400 10 0 0 0\n"),
                 ("proc/meminfo", "MemTotal: 1010120 kB\nMemAvailable: 750000 kB\nSwapTotal: 504828 kB\nSwapFree: 504828 kB\n"),
                 ("proc/swaps", "/dev/zram0 partition 504828 0 100\n"),
                 ("proc/sys/net/netfilter/nf_conntrack_count", "240\n"),
                 ("proc/sys/net/netfilter/nf_conntrack_max", "65536\n"),
                 ("proc/sys/net/ipv4/tcp_congestion_control", "bbr\n"),
                 ("proc/net/route", "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth1\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"),
+                ("proc/net/ipv6_route", "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000100 00000001 00000000 00000003 eth1\n"),
                 ("sys/class/net/eth1/operstate", "up\n"),
                 ("tmp/resolv.conf.d/resolv.conf.auto", "nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 127.0.0.1\n"),
                 ("var/run/dnsmasq/dnsmasq.pid", "1234\n"),
                 ("etc/config/firewall", "config defaults\n\toption synflood_protect '1'\n"),
                 ("tmp/mock-overlay-df", "102400 77400\n"),
                 ("sys/class/thermal/thermal_zone0/temp", "49200\n"),
-                ("tmp/mock-dmesg-err", "wifi0: client aa:bb:cc:dd:ee:ff disassoc imsi 460115674800448\n"),
-                ("tmp/fm350.cache.status", json.dumps({
+                ("tmp/zwrt-fan/state.json", json.dumps({"pid": 1, "ts": now_ts, "mode_effective": "override", "actual_duty": 180, "rpm": 2100, "peak_temp": 52.3})),
+                ("tmp/zwrt-fix-cache.json", json.dumps({"pending_count": 2, "critical_count": 1})),
+                ("tmp/zwrt-ota-check.json", json.dumps({"update": True, "latest": "v2026.12.28"})),
+                ("tmp/zwrt-store-hotlist-cache.json", json.dumps({"ts": now_ts, "data": {"updates_count": 3}})),
+                ("tmp/mock-dmesg-err", "wifi0: client aa:bb:cc:dd:ee:ff dash 11-22-33-44-55-66 imsi 460115674800448 861234567890123 pub 1.2.3.4 lan 192.168.1.50 v6 240e:1234::50 password=mySecret99 Bearer tokSecret123 sk-abcdef1234567890\n"),
+                ("tmp/fm350.cache.status", f"{now_ts}\n" + json.dumps({
                     "status": {
                         "pdp": {"active": True, "apn": "ctnet", "ipv4": "10.99.88.77"},
                         "signal": {"operator_name": "中国电信", "rat": "5G NR SA", "band": "N78", "bandwidth": "100MHz", "rsrp": -84, "sinr": 21, "rsrq": -9, "imei": "861234567890123"},
-                        "temperature": {"modem": 45.5}
+                        "temperature": {"modem": 45.5, "peak": 47.0}
                     }
                 })),
             ):
@@ -170,13 +207,38 @@ export function cursor() {
             harness = root / "run.uc"
             harness.write_text(
                 f"""'use strict';
+import {{ setCommitOk }} from 'uci';
 let fn = loadfile('{ROOT / "root/usr/share/rpcd/ucode/zwrt-ai.uc"}', {{ raw_mode: true }});
 let m = fn()['luci.zwrt_ai'];
 let cfg = m.get_config.call();
-let bad = m.save_config.call({{ args: {{ endpoint: 'javascript:alert(1)', model: 'x' }} }});
+let ssrfCases = [
+	'javascript:alert(1)',
+	'http://169.254.169.254/latest/meta-data',
+	'http://127.0.0.1/cgi-bin/luci',
+	'http://127.0.0.1:80/v1/chat/completions',
+	'http://0.0.0.0:11434/v1/chat/completions',
+	'http://0x7f000001:11434/v1/chat/completions',
+	'http://2130706433:11434/v1/chat/completions',
+	'http://[::ffff:169.254.169.254]/v1',
+	'http://api.openai.com/v1/chat/completions',
+	'https://user:pass@api.openai.com/v1/chat/completions',
+	'https://api.openai.com/v1\\\\'
+];
+let ssrfResults = [];
+for (let u in ssrfCases)
+	push(ssrfResults, m.save_config.call({{ args: {{ endpoint: u, model: 'gpt-4o-mini' }} }}).ok);
+let badKey = m.save_config.call({{ args: {{ endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat', api_key: 'sk-bad\\\\key' }} }});
+let okOllama = m.save_config.call({{ args: {{ endpoint: 'http://127.0.0.1:11434/v1/chat/completions', model: 'qwen2.5:7b', timeout_sec: 'abc' }} }});
+let cfgAfterOllama = m.get_config.call();
+let okLan = m.save_config.call({{ args: {{ endpoint: 'http://192.168.1.10:11434/v1/chat/completions', model: 'qwen2.5:7b', api_key: 'short9key' }} }});
+let cfgShortKey = m.get_config.call();
+let okClear = m.save_config.call({{ args: {{ endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat', clear_key: true }} }});
+setCommitOk(false);
+let commitFail = m.save_config.call({{ args: {{ endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat' }} }});
+setCommitOk(true);
 let snap = m.snapshot.call();
 let chat = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: '体检一下网络' }}], attach_snapshot: true }} }});
-print(sprintf('%J\\n', {{ cfg, bad, snap, chat }}));
+print(sprintf('%J\\n', {{ cfg, ssrfResults, badKey, okOllama, cfgAfterOllama, okLan, cfgShortKey, okClear, commitFail, snap, chat }}));
 """,
                 encoding="utf-8",
             )
@@ -190,24 +252,47 @@ print(sprintf('%J\\n', {{ cfg, bad, snap, chat }}));
             self.assertNotIn("api_key", out["cfg"], "must never expose plaintext API key")
             self.assertTrue(out["cfg"]["has_api_key"])
             self.assertEqual(out["cfg"]["api_key_masked"], "sk-s***8877")
-            self.assertFalse(out["bad"]["ok"])
-            snap_str = json.dumps(out["snap"]["snapshot"], ensure_ascii=False)
-            self.assertNotIn("861234567890123", snap_str, "IMEI must be stripped")
-            self.assertNotIn("10.99.88.77", snap_str, "WAN IP must be stripped")
-            self.assertNotIn("aa:bb:cc:dd:ee:ff", snap_str, "MAC must be redacted in dmesg")
-            self.assertNotIn("460115674800448", snap_str, "IMSI must be redacted in dmesg")
-            self.assertNotIn("223.5.5.5", snap_str, "DNS IP must never leak in snapshot")
-            self.assertNotIn("119.29.29.29", snap_str, "DNS IP must never leak in snapshot")
-            self.assertNotIn("0101A8C0", snap_str, "Gateway hex must never leak in snapshot")
-            self.assertEqual(out["cfg"]["version"], "1.1.0")
-            self.assertEqual(out["snap"]["snapshot"]["modem_5g"]["band"], "N78")
-            self.assertEqual(out["snap"]["snapshot"]["wan"], {"probed": True, "default_route": True, "default_iface": "eth1", "carrier_up": True})
-            self.assertEqual(out["snap"]["snapshot"]["dns"]["upstream_count"], 2)
-            self.assertTrue(out["snap"]["snapshot"]["dns"]["running"])
-            self.assertTrue(out["snap"]["snapshot"]["firewall"]["fw4_present"])
-            self.assertTrue(out["snap"]["snapshot"]["firewall"]["syn_flood"])
-            self.assertEqual(out["snap"]["snapshot"]["storage"]["total_kb"], 102400)
-            self.assertEqual(out["snap"]["snapshot"]["storage"]["free_kb"], 77400)
+            self.assertEqual(out["cfg"]["version"], "1.2.0")
+            self.assertTrue(all(x is False for x in out["ssrfResults"]), f"All SSRF cases must be rejected: {out['ssrfResults']}")
+            self.assertFalse(out["badKey"]["ok"])
+            self.assertTrue(out["okOllama"]["ok"])
+            self.assertEqual(out["cfgAfterOllama"]["timeout_sec"], 45, "NaN timeout_sec must coerce to 45")
+            self.assertTrue(out["cfgAfterOllama"]["has_api_key"], "empty api_key must preserve existing key")
+            self.assertTrue(out["okLan"]["ok"])
+            self.assertEqual(out["cfgShortKey"]["api_key_masked"], "***", "short key <12 chars must return ***")
+            self.assertTrue(out["okClear"]["ok"])
+            self.assertFalse(out["okClear"]["has_api_key"])
+            self.assertFalse(out["commitFail"]["ok"])
+            self.assertEqual(out["commitFail"]["error"], "uci_commit_failed")
+
+            snap_obj = out["snap"]["snapshot"]
+            snap_str = json.dumps(snap_obj, ensure_ascii=False)
+            for leaked in ("861234567890123", "10.99.88.77", "aa:bb:cc:dd:ee:ff", "11-22-33-44-55-66", "460115674800448", "1.2.3.4", "240e:1234::50", "mySecret99", "tokSecret123", "sk-abcdef1234567890", "223.5.5.5", "119.29.29.29", "0101A8C0"):
+                self.assertNotIn(leaked, snap_str, f"Sensitive token leaked in snapshot: {leaked}")
+            self.assertIn("192.168.1.50", snap_str, "RFC1918 LAN IP should remain readable for local diagnostics")
+            self.assertEqual(snap_obj["device"]["cpu_cores"], 2)
+            self.assertEqual(snap_obj["memory"]["MemTotal"], 1010120)
+            self.assertEqual(snap_obj["modem_5g"]["band"], "N78")
+            self.assertEqual(snap_obj["wan"]["default_iface"], "eth1")
+            self.assertTrue(snap_obj["wan"]["v6_default_route"])
+            self.assertEqual(snap_obj["fan"]["mode"], "override")
+            self.assertEqual(snap_obj["fan"]["duty"], 180)
+            self.assertEqual(snap_obj["fan"]["rpm"], 2100)
+            self.assertEqual(snap_obj["ecosystem"], {
+                "fix_pending": 2,
+                "fix_critical": 1,
+                "ota_update": True,
+                "ota_latest": "v2026.12.28",
+                "store_updates": 3,
+                "wizard_completed": False,
+                "wizard_role": "main",
+            })
+            self.assertEqual(snap_obj["dns"]["upstream_count"], 2)
+            self.assertTrue(snap_obj["dns"]["running"])
+            self.assertTrue(snap_obj["firewall"]["fw4_present"])
+            self.assertTrue(snap_obj["firewall"]["syn_flood"])
+            self.assertEqual(snap_obj["storage"]["total_kb"], 102400)
+            self.assertEqual(snap_obj["storage"]["free_kb"], 77400)
             self.assertTrue(out["chat"]["ok"])
 
             # Verify loopback-only /etc/resolv.conf (no resolv.conf.auto) yields upstream_count=0
@@ -232,6 +317,212 @@ print(sprintf('%J\\n', {{ cfg, bad, snap, chat }}));
             out3 = json.loads(res3.stdout)
             self.assertEqual(out3["snap"]["snapshot"]["dns"]["upstream_count"], 1)
             self.assertNotIn("8.8.8.8", json.dumps(out3["snap"]["snapshot"]))
+
+            # Stale fm350.cache.status (epoch=1000) must be ignored
+            (sr / "tmp/fm350.cache.status").write_text(
+                '1000\n{"status":{"pdp":{"active":true},"signal":{"band":"N78"}}}\n',
+                encoding="utf-8",
+            )
+            res4 = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ, ZWRT_AI_SYSROOT=str(sr)))
+            self.assertEqual(res4.returncode, 0, res4.stderr + res4.stdout)
+            out4 = json.loads(res4.stdout)
+            self.assertIsNone(out4["snap"]["snapshot"]["modem_5g"], "stale fm350.cache.status must be ignored")
+
+    @unittest.skipUnless(UCODE and shutil.which("curl"), "ucode + curl runtime required")
+    def test_ucode_live_http_mock_async_ssrf_and_providers(self):
+        import http.server
+        import threading
+        import time
+
+        captured = []
+
+        class MockLlmHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                body = json.loads(raw.decode("utf-8"))
+                captured.append({
+                    "path": self.path,
+                    "len": length,
+                    "auth": self.headers.get("Authorization"),
+                    "x_api_key": self.headers.get("x-api-key"),
+                    "anthropic_ver": self.headers.get("anthropic-version"),
+                    "body": body,
+                })
+                if self.path == "/v1/slow":
+                    time.sleep(3.0)
+                    payload = json.dumps({"choices": [{"message": {"content": "slow-done"}}]}).encode()
+                    self.send_response(200)
+                elif self.path == "/v1/err401":
+                    payload = json.dumps({"error": {"message": "invalid api key"}}).encode()
+                    self.send_response(401)
+                elif self.path == "/v1/err429":
+                    payload = json.dumps({"error": {"message": "rate limit"}}).encode()
+                    self.send_response(429)
+                elif self.path == "/v1/err502":
+                    payload = b"<html><body>502 Bad Gateway</body></html>"
+                    self.send_response(502)
+                elif self.path == "/v1/messages":
+                    payload = json.dumps({"content": [{"type": "text", "text": "claude-ok"}]}).encode()
+                    self.send_response(200)
+                elif self.path == "/v1/reasoner":
+                    payload = json.dumps({
+                        "choices": [{"message": {"content": "final-answer", "reasoning_content": "step-by-step"}}]
+                    }).encode()
+                    self.send_response(200)
+                else:
+                    payload = json.dumps({"choices": [{"message": {"content": f"echo-{length}"}}]}).encode()
+                    self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                try:
+                    self.wfile.write(payload)
+                except BrokenPipeError:
+                    pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockLlmHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                lib = root / "lib"
+                lib.mkdir()
+                sr = root / "sr"
+                (sr / "proc").mkdir(parents=True)
+                (sr / "proc/uptime").write_text("100.0 90.0\n", encoding="utf-8")
+                run_dir = root / "ai-run"
+                (lib / "uci.uc").write_text(
+                    f"""'use strict';
+let store = {{
+	zwrt_ai: {{ main: {{ '.type': 'provider', preset: 'custom', endpoint: 'http://127.0.0.1:{port}/v1/chat/completions', model: 'test-model', api_key: 'sk-live-secret-token-9999', timeout_sec: '20', include_snapshot: '1' }} }}
+}};
+export function setProv(preset, path, model) {{
+	store.zwrt_ai.main.preset = preset;
+	store.zwrt_ai.main.endpoint = 'http://127.0.0.1:{port}' + path;
+	store.zwrt_ai.main.model = model;
+}};
+export function cursor() {{
+	return {{
+		get: (p, s, o) => (store[p] && store[p][s]) ? store[p][s][o] : null,
+		set: () => {{}},
+		foreach: () => {{}},
+		commit: () => true
+	}};
+}};
+""",
+                    encoding="utf-8",
+                )
+                harness = root / "live.uc"
+                harness.write_text(
+                    f"""'use strict';
+import {{ setProv }} from 'uci';
+let fn = loadfile('{ROOT / "root/usr/share/rpcd/ucode/zwrt-ai.uc"}', {{ raw_mode: true }});
+let m = fn()['luci.zwrt_ai'];
+
+// 1. >2.5KB payload must NOT be truncated by writefile(..., 0600)
+let big = '';
+for (let i = 0; i < 300; i++) big += '0123456789';
+let rBig = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: big }}], attach_snapshot: false }} }});
+
+// 2. Anthropic /v1/messages with leading assistant + adjacent user messages
+setProv('anthropic', '/v1/messages', 'claude-sonnet-4');
+let rAnthro = m.chat.call({{ args: {{ messages: [
+	{{ role: 'assistant', content: 'old greeting' }},
+	{{ role: 'user', content: 'part1' }},
+	{{ role: 'user', content: 'part2' }}
+], attach_snapshot: false }} }});
+
+// 3. Reasoning model omits temperature and extracts reasoning_content
+setProv('deepseek', '/v1/reasoner', 'deepseek-reasoner');
+let rReas = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: 'why slow?' }}], attach_snapshot: false }} }});
+
+// 4. HTTP 401, 429, 502 HTML error mapping
+setProv('custom', '/v1/err401', 'test-model');
+let r401 = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: 'hi' }}], attach_snapshot: false }} }});
+setProv('custom', '/v1/err429', 'test-model');
+let r429 = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: 'hi' }}], attach_snapshot: false }} }});
+setProv('custom', '/v1/err502', 'test-model');
+let r502 = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: 'hi' }}], attach_snapshot: false }} }});
+
+// 5. test_connection
+setProv('custom', '/v1/chat/completions', 'test-model');
+let rConn = m.test_connection.call({{ args: {{}} }});
+
+// 6. Async chat_start -> chat_poll
+let st = m.chat_start.call({{ args: {{ messages: [{{ role: 'user', content: 'async-check' }}], attach_snapshot: false }} }});
+let polled = null;
+for (let i = 0; i < 30; i++) {{
+	polled = m.chat_poll.call({{ args: {{ job_id: st.job_id }} }});
+	if (polled.status != 'running') break;
+	system(['sleep', '0.1']);
+}}
+
+// 7. Async chat_start (slow) -> chat_cancel
+setProv('custom', '/v1/slow', 'test-model');
+let stSlow = m.chat_start.call({{ args: {{ messages: [{{ role: 'user', content: 'cancel-me' }}], attach_snapshot: false }} }});
+system(['sleep', '0.15']);
+let cancelled = m.chat_cancel.call({{ args: {{ job_id: stSlow.job_id }} }});
+
+print(sprintf('%J\\n', {{ rBig, rAnthro, rReas, r401, r429, r502, rConn, st, polled, stSlow, cancelled }}));
+""",
+                    encoding="utf-8",
+                )
+                cmd = [UCODE, "-L", str(lib)]
+                if UCODE_LIB:
+                    cmd += ["-L", UCODE_LIB]
+                cmd.append(str(harness))
+                env = dict(
+                    os.environ,
+                    ZWRT_AI_SYSROOT=str(sr),
+                    ZWRT_AI_RUN_DIR=str(run_dir),
+                    ZWRT_AI_EXEC_HTTP="1",
+                )
+                res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                out = json.loads(res.stdout)
+                self.assertTrue(out["rBig"]["ok"], out["rBig"])
+                self.assertGreater(captured[0]["len"], 3000, "3KB payload must NOT be truncated!")
+                self.assertEqual(captured[0]["auth"], "Bearer sk-live-secret-token-9999")
+                # Anthropic check
+                self.assertTrue(out["rAnthro"]["ok"], out["rAnthro"])
+                self.assertEqual(out["rAnthro"]["reply"], "claude-ok")
+                self.assertEqual(captured[1]["x_api_key"], "sk-live-secret-token-9999")
+                self.assertIsNotNone(captured[1]["anthropic_ver"])
+                self.assertEqual(len(captured[1]["body"]["messages"]), 1)
+                self.assertEqual(captured[1]["body"]["messages"][0]["role"], "user")
+                self.assertIn("part1", captured[1]["body"]["messages"][0]["content"])
+                self.assertIn("part2", captured[1]["body"]["messages"][0]["content"])
+                # Reasoning model check
+                self.assertTrue(out["rReas"]["ok"])
+                self.assertEqual(out["rReas"]["reply"], "final-answer")
+                self.assertEqual(out["rReas"]["reasoning"], "step-by-step")
+                self.assertNotIn("temperature", captured[2]["body"])
+                # HTTP errors
+                self.assertFalse(out["r401"]["ok"])
+                self.assertEqual(out["r401"]["http_code"], 401)
+                self.assertFalse(out["r429"]["ok"])
+                self.assertEqual(out["r429"]["http_code"], 429)
+                self.assertFalse(out["r502"]["ok"])
+                self.assertEqual(out["r502"]["http_code"], 502)
+                self.assertNotIn("<html>", out["r502"].get("detail", ""))
+                # Connection test + async poll + cancel
+                self.assertTrue(out["rConn"]["ok"])
+                self.assertTrue(out["st"]["ok"] and out["st"]["job_id"])
+                self.assertEqual(out["polled"]["status"], "done")
+                self.assertTrue(out["polled"]["ok"])
+                self.assertTrue(out["cancelled"]["ok"])
+                # Security: run_dir is 0700 and contains zero leftover temp/job files
+                self.assertEqual(run_dir.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(list(run_dir.iterdir()), [], "All temp/job files must be cleaned up")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     @unittest.skipUnless(NODE, "node required")
     def test_v110_js_health_radar_and_bullet_scores(self):
