@@ -38,7 +38,14 @@ class ZwrtAiTests(unittest.TestCase):
         css = (ROOT / "htdocs/luci-static/resources/zwrt-ai/ai.css").read_text(encoding="utf-8")
         clean_css = re.sub(r"/\*[\s\S]*?\*/", "", css)
         self.assertEqual(clean_css.count("{"), clean_css.count("}"))
+        self.assertNotIn("backdrop-filter", clean_css, "ai.css must have zero backdrop-filter")
+        self.assertNotRegex(clean_css, r"#(?:333|e6e6e6)\b", "ai.css must not hardcode #333/#e6e6e6")
+        self.assertIn("minmax(min(100%, 300px), 1fr)", clean_css)
+        self.assertIn("100dvh", clean_css)
+        self.assertIn("safe-area-inset-bottom", clean_css)
         self.assertIn(':root[data-theme="dark"] .zai-drawer', css)
+        self.assertIn('[data-aurora-theme="dark"]', css)
+        self.assertIn("prefers-color-scheme: dark", css)
         self.assertIn("prefers-reduced-motion: reduce", css)
         self.assertIn('html[data-aurora-motion="off"]', css)
         # Final review fix (Important #6): focus ring on radar dot must use visible accent stroke, not white
@@ -48,9 +55,17 @@ class ZwrtAiTests(unittest.TestCase):
         self.assertIn("'require baseclass'", drawer_js)
         self.assertIn("zwrt:open-ai", drawer_js)
         self.assertIn("computeHealthScores", drawer_js)
+        self.assertIn("?v=1.2.0", drawer_js)
+        self.assertNotIn("?v=1.1.0", drawer_js)
+        for token in ("ev.isComposing", "Alt", "chat_start", "chat_poll", "chat_cancel", "exportReport", "aria-expanded", "renderMarkdownNodes", "buildApiMessages"):
+            self.assertIn(token, drawer_js, f"drawer.js missing {token}")
 
         overview_js = (ROOT / "htdocs/luci-static/resources/view/zwrt-ai/overview.js").read_text(encoding="utf-8")
         self.assertIn("renderHealthPanel", overview_js)
+        self.assertIn("?v=1.2.0", overview_js)
+        self.assertNotIn("?v=1.1.0", overview_js)
+        for token in ("deepseek-reasoner", "anthropic", "test_connection", "ui.addNotification", ".catch(", "showModal"):
+            self.assertIn(token, overview_js, f"overview.js missing {token}")
 
         uc = (ROOT / "root/usr/share/rpcd/ucode/zwrt-ai.uc").read_text(encoding="utf-8")
         self.assertNotIn("(?:", uc)
@@ -570,7 +585,7 @@ const emptySvg = mod.renderHealthRadarSvg(emptyM);
 assert.ok(emptySvg.includes('<svg') && !emptySvg.includes('NaN'));
 
 // 2) Full healthy 5G + mediatek_hnat + fullcone='2' + BBR
-const goodM = mod.computeHealthScores({{
+const goodSnap = {{
   wan: {{ probed: true, default_route: true, default_iface: 'wwan0', carrier_up: true }},
   modem_5g: {{ pdp_active: true, band: 'N78', rsrp: -82, sinr: 22, modem_temp_c: 44 }},
   dns: {{ probed: true, running: true, port_enabled: true, upstream_count: 2 }},
@@ -581,7 +596,8 @@ const goodM = mod.computeHealthScores({{
   storage: {{ total_kb: 102400, free_kb: 77400, used_pct: 24 }},
   memory: {{ MemTotal: 1000000, MemAvailable: 750000 }},
   dmesg_errors: []
-}});
+}};
+const goodM = mod.computeHealthScores(goodSnap);
 assert.ok(goodM.overall >= 98, 'expected >=98 got ' + goodM.overall);
 assert.ok(goodM.axes.every(a => a.status === 'ok'));
 const byKey = Object.fromEntries(goodM.axes.map(a => [a.key, a]));
@@ -623,6 +639,96 @@ const bKey = Object.fromEntries(blankM.axes.map(a => [a.key, a]));
 assert.strictEqual(bKey.wan_5g.score, 100, 'blank rsrp/sinr must not coerce to 0');
 assert.strictEqual(bKey.thermal.status, 'na', 'blank cpu_temp_c/modem_temp_c must be na, not 0.0C');
 assert.strictEqual(bKey.storage.status, 'na', 'blank free_kb and false used_pct must be na, not 0KB');
+
+// 6) v1.2.0 precision: standby 5G + healthy wired WAN must NOT be capped at 70 (warn)
+const standbyM = mod.computeHealthScores({{
+  wan: {{ probed: true, default_route: true, default_iface: 'eth1', carrier_up: true, v6_default_route: true }},
+  modem_5g: {{ pdp_active: false, band: 'N78' }},
+  dns: {{ probed: true, running: true, port_enabled: true, upstream_count: null }},
+  firewall: {{ probed: true, fw4_present: true, syn_flood: true }},
+  conntrack: {{ count: 100, max: 65536 }},
+  memory: {{ MemTotal: 1000000, MemAvailable: null }},
+  dmesg_errors: Array.from({{ length: 12 }}, (_, i) => 'usb 1-1: reset high-speed USB device ' + i)
+}});
+const sKey = Object.fromEntries(standbyM.axes.map(a => [a.key, a]));
+assert.ok(sKey.wan_5g.score >= 85 && sKey.wan_5g.status === 'ok', 'standby 5G + healthy wired WAN should be ok >=85, got ' + sKey.wan_5g.score);
+assert.strictEqual(sKey.dns.status, 'na', 'null dns.upstream_count must remain unprobed, not 0');
+assert.strictEqual(sKey.firewall.score, 100, 'unrelated USB dmesg errors must not penalize Firewall');
+assert.strictEqual(sKey.storage.status, 'na', 'missing MemAvailable must not fabricate 100% RAM usage');
+
+// 7) v1.2.0 min score allows 0 (no artificial floor of 10)
+const worstM = mod.computeHealthScores({{
+  firewall: {{ probed: true, fw4_present: false, syn_flood: false }},
+  conntrack: {{ count: 65000, max: 65536 }},
+  dmesg_errors: ['nf_conntrack: table full', 'netfilter error 1', 'netfilter error 2', 'firewall drop']
+}});
+const wKey = Object.fromEntries(worstM.axes.map(a => [a.key, a]));
+assert.strictEqual(wKey.firewall.score, 0, 'worst score should be allowed to reach 0');
+
+// 8) v1.2.0 renderHealthPanel shows probedCount/6
+const panelEl = mod.renderHealthPanel(goodSnap, {{ mode: 'full' }});
+function collectText(node) {{
+  if (node == null) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  let out = node.textContent || '';
+  if (Array.isArray(node.children)) out += node.children.map(collectText).join('');
+  return out;
+}}
+assert.ok(collectText(panelEl).includes('6/6'), 'health panel should display probedCount/6');
+
+// 9) v1.2.0 Safe DOM Markdown renderer (zero innerHTML, rejects javascript: links, escapes HTML)
+assert.strictEqual(typeof mod.renderMarkdownNodes, 'function');
+const mdNodes = mod.renderMarkdownNodes(
+  '# 诊断结论\\n\\n**关键发现** 与 `eth1` 状态：\\n\\n- 第一项 [文档](https://openwrt.org/docs)\\n- 恶意 [点我](javascript:alert(1))\\n- 脚本 <script>alert(1)</script>\\n\\n```sh\\nuci show network\\n```'
+);
+assert.ok(Array.isArray(mdNodes) && mdNodes.length >= 4);
+function walkNodes(nodes, fn) {{
+  (Array.isArray(nodes) ? nodes : [nodes]).forEach(n => {{
+    if (!n || typeof n !== 'object') return;
+    fn(n);
+    if (Array.isArray(n.children)) walkNodes(n.children, fn);
+  }});
+}}
+let foundHeading = false, foundBold = false, foundInlineCode = false, foundPreCode = false, foundCopyBtn = false, foundSafeLink = false, foundUnsafeLink = false, foundRawInner = false, foundScriptTag = false;
+walkNodes(mdNodes, n => {{
+  if (n._innerHTML && n._innerHTML.length > 0) foundRawInner = true;
+  if (n.tagName === 'SCRIPT') foundScriptTag = true;
+  if (/^H[1-6]$/.test(n.tagName)) foundHeading = true;
+  if (n.tagName === 'STRONG') foundBold = true;
+  if (n.tagName === 'CODE' && (n.attrs['class'] || '').includes('zai-md-inline-code')) foundInlineCode = true;
+  if (n.tagName === 'PRE') foundPreCode = true;
+  if (n.tagName === 'BUTTON' && (n.attrs['class'] || '').includes('zai-copy-btn')) foundCopyBtn = true;
+  if (n.tagName === 'A') {{
+    const href = String(n.attrs.href || '');
+    if (href === 'https://openwrt.org/docs' && String(n.attrs.rel || '').includes('noopener')) foundSafeLink = true;
+    if (/^javascript:/i.test(href)) foundUnsafeLink = true;
+  }}
+}});
+assert.ok(foundHeading && foundBold && foundInlineCode && foundPreCode && foundCopyBtn && foundSafeLink, 'Markdown nodes missing expected elements');
+assert.ok(!foundUnsafeLink, 'javascript: links must be rejected');
+assert.ok(!foundRawInner, 'renderMarkdownNodes must never touch innerHTML');
+assert.ok(!foundScriptTag, 'raw <script> must stay inert text');
+assert.ok(collectText({{ children: mdNodes }}).includes('<script>alert(1)</script>'), 'escaped script text should remain readable as text');
+
+// 10) v1.2.0 buildApiMessages strips uiOnly, caps at 16, drops leading assistant, coalesces same role
+assert.strictEqual(typeof mod.buildApiMessages, 'function');
+const hist = [
+  {{ role: 'assistant', content: 'welcome', uiOnly: false }},
+  {{ role: 'user', content: 'q1' }},
+  {{ role: 'assistant', content: '⚠ error banner', uiOnly: true }},
+  {{ role: 'user', content: 'q2' }},
+  {{ role: 'assistant', content: 'a2' }}
+];
+const apiMsgs = mod.buildApiMessages(hist);
+assert.strictEqual(apiMsgs[0].role, 'user', 'must drop leading assistant');
+assert.ok(!apiMsgs.some(m => m.content.includes('error banner')), 'must strip uiOnly items');
+assert.strictEqual(apiMsgs.length, 2, 'adjacent user messages after stripping uiOnly must coalesce');
+assert.ok(apiMsgs[0].content.includes('q1') && apiMsgs[0].content.includes('q2'));
+
+const bigHist = [];
+for (let i = 0; i < 24; i++) bigHist.push({{ role: i % 2 === 0 ? 'user' : 'assistant', content: 'm' + i }});
+const capped = mod.buildApiMessages(bigHist);
+assert.ok(capped.length <= 16 && capped[0].role === 'user');
 console.log('ai-viz-ok');
 """
         res = subprocess.run([NODE, "-e", script], capture_output=True, text=True)

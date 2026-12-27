@@ -11,6 +11,9 @@
 var callGetConfig = rpc.declare({ object: 'luci.zwrt_ai', method: 'get_config', expect: {} });
 var callSnapshot = rpc.declare({ object: 'luci.zwrt_ai', method: 'snapshot', expect: {} });
 var callChat = rpc.declare({ object: 'luci.zwrt_ai', method: 'chat', params: [ 'messages', 'attach_snapshot' ], expect: {} });
+var callChatStart = rpc.declare({ object: 'luci.zwrt_ai', method: 'chat_start', params: [ 'messages', 'attach_snapshot' ], expect: {} });
+var callChatPoll = rpc.declare({ object: 'luci.zwrt_ai', method: 'chat_poll', params: [ 'job_id' ], expect: {} });
+var callChatCancel = rpc.declare({ object: 'luci.zwrt_ai', method: 'chat_cancel', params: [ 'job_id' ], expect: {} });
 
 var QUICK_PROMPTS = [
 	{ label: '网络掉线与延迟体检', text: '请结合当前路由器脱敏诊断快照，检查网络负载、conntrack、加速模式与近期错误日志，给出排查建议。' },
@@ -54,12 +57,204 @@ function fmtKbAi(kb) {
 	return Math.round(n) + ' KB';
 }
 
+function copyTextSafe(text, btn) {
+	var str = String(text == null ? '' : text);
+	function done() {
+		if (!btn) return;
+		var orig = btn.getAttribute ? (btn.getAttribute('data-label') || btn.textContent) : btn.textContent;
+		if (btn.setAttribute && !btn.getAttribute('data-label')) btn.setAttribute('data-label', orig);
+		btn.textContent = '已复制';
+		setTimeout(function() { btn.textContent = orig; }, 1500);
+	}
+	try {
+		if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(str).then(done).catch(function() {
+				fallbackCopy(str, done);
+			});
+			return;
+		}
+	} catch (e) {}
+	fallbackCopy(str, done);
+}
+
+function fallbackCopy(str, cb) {
+	if (typeof document === 'undefined' || !document.body) return;
+	try {
+		var ta = document.createElement('textarea');
+		ta.value = str;
+		ta.style.position = 'fixed';
+		ta.style.opacity = '0';
+		document.body.appendChild(ta);
+		ta.focus();
+		ta.select();
+		document.execCommand('copy');
+		document.body.removeChild(ta);
+		if (cb) cb();
+	} catch (e) {}
+}
+
+function parseInlineMarkdown(line) {
+	var out = [];
+	var str = String(line == null ? '' : line);
+	var re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(([^)\s]+)\))/g;
+	var last = 0;
+	var m;
+	while ((m = re.exec(str)) !== null) {
+		if (m.index > last) out.push(str.slice(last, m.index));
+		var tok = m[0];
+		if (tok.slice(0, 2) === '**' && tok.slice(-2) === '**') {
+			out.push(E('strong', {}, tok.slice(2, -2)));
+		} else if (tok.charAt(0) === '`' && tok.charAt(tok.length - 1) === '`') {
+			out.push(E('code', { 'class': 'zai-md-inline-code' }, tok.slice(1, -1)));
+		} else if (tok.charAt(0) === '[') {
+			var closeIdx = tok.indexOf('](');
+			var label = closeIdx > 1 ? tok.slice(1, closeIdx) : tok;
+			var url = m[2] || '';
+			if (/^https?:\/\//i.test(url)) {
+				out.push(E('a', {
+					'class': 'zai-md-link',
+					'href': url,
+					'target': '_blank',
+					'rel': 'noopener noreferrer'
+				}, label));
+			} else {
+				out.push(label);
+			}
+		} else {
+			out.push(tok);
+		}
+		last = re.lastIndex;
+	}
+	if (last < str.length) out.push(str.slice(last));
+	return out.length ? out : [ '' ];
+}
+
+function renderMarkdownNodes(text) {
+	var lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+	var nodes = [];
+	var i = 0;
+	var para = [];
+
+	function flushPara() {
+		if (!para.length) return;
+		var children = [];
+		for (var p = 0; p < para.length; p++) {
+			if (p > 0) children.push(E('br', {}));
+			var inl = parseInlineMarkdown(para[p]);
+			for (var k = 0; k < inl.length; k++) children.push(inl[k]);
+		}
+		nodes.push(E('p', { 'class': 'zai-md-p' }, children));
+		para = [];
+	}
+
+	while (i < lines.length) {
+		var line = lines[i];
+		var fence = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
+		if (fence) {
+			flushPara();
+			var lang = fence[1] || 'text';
+			var codeLines = [];
+			i++;
+			while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+				codeLines.push(lines[i]);
+				i++;
+			}
+			if (i < lines.length) i++;
+			var codeText = codeLines.join('\n');
+			var copyBtn = E('button', {
+				'type': 'button',
+				'class': 'zai-copy-btn',
+				'click': (function(ct) {
+					return function(ev) { copyTextSafe(ct, ev && ev.currentTarget); };
+				})(codeText)
+			}, '复制');
+			nodes.push(E('div', { 'class': 'zai-md-code-wrap' }, [
+				E('div', { 'class': 'zai-md-code-head' }, [
+					E('span', { 'class': 'zai-md-code-lang' }, lang),
+					copyBtn
+				]),
+				E('pre', { 'class': 'zai-md-code' }, [
+					E('code', {}, codeText)
+				])
+			]));
+			continue;
+		}
+
+		if (/^\s*$/.test(line)) {
+			flushPara();
+			i++;
+			continue;
+		}
+
+		var heading = line.match(/^(#{1,4})\s+(.+)$/);
+		if (heading) {
+			flushPara();
+			var lvl = Math.min(6, heading[1].length + 2);
+			nodes.push(E('h' + lvl, { 'class': 'zai-md-h is-l' + heading[1].length }, parseInlineMarkdown(heading[2])));
+			i++;
+			continue;
+		}
+
+		if (/^\s*[-*•]\s+/.test(line)) {
+			flushPara();
+			var ulItems = [];
+			while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+				ulItems.push(E('li', {}, parseInlineMarkdown(lines[i].replace(/^\s*[-*•]\s+/, ''))));
+				i++;
+			}
+			nodes.push(E('ul', { 'class': 'zai-md-list' }, ulItems));
+			continue;
+		}
+
+		if (/^\s*\d+\.\s+/.test(line)) {
+			flushPara();
+			var olItems = [];
+			while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+				olItems.push(E('li', {}, parseInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ''))));
+				i++;
+			}
+			nodes.push(E('ol', { 'class': 'zai-md-list' }, olItems));
+			continue;
+		}
+
+		para.push(line);
+		i++;
+	}
+	flushPara();
+	return nodes;
+}
+
+function buildApiMessages(history) {
+	if (!Array.isArray(history)) return [];
+	var filtered = [];
+	for (var i = 0; i < history.length; i++) {
+		var m = history[i];
+		if (!m || m.uiOnly === true) continue;
+		var role = (m.role === 'user' || m.role === 'assistant') ? m.role : null;
+		var content = String(m.content == null ? '' : m.content).trim();
+		if (!role || !content) continue;
+		filtered.push({ role: role, content: content.slice(0, 4000) });
+	}
+	var sliced = filtered.slice(-16);
+	while (sliced.length && sliced[0].role !== 'user') sliced.shift();
+	var out = [];
+	for (var j = 0; j < sliced.length; j++) {
+		var cur = sliced[j];
+		if (out.length && out[out.length - 1].role === cur.role) {
+			out[out.length - 1].content = (out[out.length - 1].content + '\n\n' + cur.content).slice(0, 4000);
+		} else {
+			out.push({ role: cur.role, content: cur.content });
+		}
+	}
+	return out;
+}
+
 function computeHealthScores(snap) {
 	var s = (snap && typeof snap === 'object') ? snap : {};
 	var axes = [];
 
 	function pushAxis(key, label, score, detail) {
-		var sc = (score != null && isFinite(score)) ? clamp(Math.round(score), 10, 100) : null;
+		var sc = (score != null && isFinite(score)) ? clamp(Math.round(score), 0, 100) : null;
 		var st = scoreStatus(sc);
 		var prompt = '本地健康体检显示「' + label + '」' +
 			(sc != null ? ('得分 ' + sc + '/100') : '暂无采集数据') +
@@ -70,6 +265,7 @@ function computeHealthScores(snap) {
 	// 1. WAN / 5G
 	var fm = (s.modem_5g && typeof s.modem_5g === 'object') ? s.modem_5g : null;
 	var wan = (s.wan && typeof s.wan === 'object') ? s.wan : null;
+	var v6Tag = (wan && wan.v6_default_route) ? ' · IPv6' : '';
 	if (fm) {
 		if (fm.pdp_active) {
 			var wSc = 100;
@@ -86,16 +282,19 @@ function computeHealthScores(snap) {
 			}
 			var wDet = '5G' + (fm.band ? (' ' + fm.band) : '') +
 				(rsrp != null ? (' · RSRP ' + rsrp + ' dBm') : '') +
-				(sinr != null ? (' · SINR ' + sinr + ' dB') : '');
+				(sinr != null ? (' · SINR ' + sinr + ' dB') : '') + v6Tag;
 			pushAxis('wan_5g', 'WAN / 5G', wSc, wDet);
 		} else if (wan && wan.probed !== false && wan.default_route) {
-			pushAxis('wan_5g', 'WAN / 5G', 70, '5G 待机 · 有线主用' + (wan.default_iface ? (' (' + wan.default_iface + ')') : ''));
+			if (wan.carrier_up === false)
+				pushAxis('wan_5g', 'WAN / 5G', 55, '5G 待机 · 默认口载波断开' + (wan.default_iface ? (' (' + wan.default_iface + ')') : ''));
+			else
+				pushAxis('wan_5g', 'WAN / 5G', 92, '5G 待机 · 有线主用' + (wan.default_iface ? (' (' + wan.default_iface + ')') : '') + v6Tag);
 		} else {
 			pushAxis('wan_5g', 'WAN / 5G', 25, '5G 链路未激活且无默认路由');
 		}
 	} else if (wan && wan.probed !== false) {
 		if (wan.default_route && wan.carrier_up !== false)
-			pushAxis('wan_5g', 'WAN / 5G', 95, '默认路由正常' + (wan.default_iface ? (' (' + wan.default_iface + ')') : ''));
+			pushAxis('wan_5g', 'WAN / 5G', 95, '默认路由正常' + (wan.default_iface ? (' (' + wan.default_iface + ')') : '') + v6Tag);
 		else if (wan.default_route && wan.carrier_up === false)
 			pushAxis('wan_5g', 'WAN / 5G', 55, '默认口载波断开' + (wan.default_iface ? (' (' + wan.default_iface + ')') : ''));
 		else
@@ -113,8 +312,9 @@ function computeHealthScores(snap) {
 	} else if (!dns.running) {
 		pushAxis('dns', 'DNS 解析', 20, 'dnsmasq 进程未运行');
 	} else {
-		var upCnt = Number(dns.upstream_count || 0) || 0;
-		if (upCnt <= 0) pushAxis('dns', 'DNS 解析', 45, '运行中 · 无可用上游 DNS');
+		var upCnt = toFiniteNum(dns.upstream_count);
+		if (upCnt == null) pushAxis('dns', 'DNS 解析', null, '运行中 · 上游状态未探测');
+		else if (upCnt <= 0) pushAxis('dns', 'DNS 解析', 45, '运行中 · 无可用上游 DNS');
 		else if (upCnt === 1) pushAxis('dns', 'DNS 解析', 85, 'dnsmasq 正常 · 1 个上游');
 		else pushAxis('dns', 'DNS 解析', 100, 'dnsmasq 正常 · ' + upCnt + ' 个上游');
 	}
@@ -122,25 +322,35 @@ function computeHealthScores(snap) {
 	// 3. Firewall & Conntrack
 	var fw = (s.firewall && typeof s.firewall === 'object') ? s.firewall : null;
 	var ct = (s.conntrack && typeof s.conntrack === 'object') ? s.conntrack : null;
-	var ctMax = Number(ct && ct.max || 0) || 0;
-	var ctCnt = Number(ct && ct.count || 0) || 0;
-	if ((!fw || fw.probed === false) && ctMax <= 0) {
+	var ctMax = toFiniteNum(ct && ct.max);
+	var ctCnt = toFiniteNum(ct && ct.count);
+	var hasCt = (ctMax != null && ctMax > 0 && ctCnt != null && ctCnt >= 0);
+	if ((!fw || fw.probed === false) && !hasCt) {
 		pushAxis('firewall', '防火墙', null, '未采集');
 	} else {
 		var fSc = 100;
-		var ctPct = ctMax > 0 ? Math.round((ctCnt / ctMax) * 100) : 0;
+		var ctPct = hasCt ? Math.round((ctCnt / ctMax) * 100) : 0;
 		var fParts = [];
 		if (fw && fw.fw4_present === false) { fSc -= 40; fParts.push('未检测到 fw4'); }
 		if (fw && fw.syn_flood === false) { fSc -= 10; fParts.push('SYN 防护关'); }
 		else if (fw && fw.syn_flood === true) { fParts.push('SYN 防护开'); }
-		if (ctPct >= 90) fSc -= 45;
-		else if (ctPct >= 75) fSc -= 20;
-		else if (ctPct >= 50) fSc -= 8;
-		if (Array.isArray(s.dmesg_errors) && s.dmesg_errors.length >= 10) {
-			fSc -= 10;
-			fParts.push('内核告警 ' + s.dmesg_errors.length + ' 条');
+		if (hasCt) {
+			if (ctPct >= 90) fSc -= 45;
+			else if (ctPct >= 75) fSc -= 20;
+			else if (ctPct >= 50) fSc -= 8;
 		}
-		if (ctMax > 0) fParts.unshift('流表 ' + ctCnt + '/' + ctMax + ' (' + ctPct + '%)');
+		var fwErrs = 0;
+		if (Array.isArray(s.dmesg_errors)) {
+			for (var di = 0; di < s.dmesg_errors.length; di++) {
+				if (/(nf_conntrack|netfilter|xt_|nft|iptables|firewall|syn[-_ ]?flood)/i.test(String(s.dmesg_errors[di] || '')))
+					fwErrs++;
+			}
+		}
+		if (fwErrs >= 3) {
+			fSc -= 10;
+			fParts.push('防火墙内核告警 ' + fwErrs + ' 条');
+		}
+		if (hasCt) fParts.unshift('流表 ' + ctCnt + '/' + ctMax + ' (' + ctPct + '%)');
 		pushAxis('firewall', '防火墙', fSc, fParts.join(' · ') || '基础规则正常');
 	}
 
@@ -152,6 +362,7 @@ function computeHealthScores(snap) {
 		var fp = String(ta.fastpath || 'disabled');
 		var fc = String(ta.fullcone || '0');
 		var cc = String(ta.tcp_cc || 'cubic');
+		var isBbr = (cc === 'bbr' || cc === 'bbr2' || cc === 'bbr3');
 		var isFullcone = (fc === '1' || fc === '2');
 		var isEnabledFp = (fp === 'flow_offloading' || fp === 'fast_classifier' || fp === 'shortcut_fe_cm' ||
 			fp === 'mediatek_hnat' || fp === 'qca_nss_ecm' || fp === 'shortcut_fe');
@@ -159,10 +370,10 @@ function computeHealthScores(snap) {
 		var tSc = isEnabledFp ? 80 : 55;
 		if (isEnabledFp) {
 			if (isHw) tSc += 10;
-			if (cc === 'bbr') tSc += 5;
+			if (isBbr) tSc += 5;
 			if (isFullcone) tSc += 5;
 		} else {
-			if (cc === 'bbr') tSc += 10;
+			if (isBbr) tSc += 10;
 			if (isFullcone) tSc += 5;
 		}
 		var fpLabel = !isEnabledFp ? '加速未启用' : (isHw ? (fp + ' (硬件/内核)') : fp);
@@ -190,28 +401,38 @@ function computeHealthScores(snap) {
 		if (cpuT != null) thParts.push('CPU ' + cpuT.toFixed(1) + '°C');
 		if (modT != null) thParts.push('5G ' + modT.toFixed(1) + '°C');
 		if (s.fan && s.fan.mode && s.fan.mode !== 'n/a') thParts.push('风扇 ' + s.fan.mode);
+		var fanRpm = toFiniteNum(s.fan && s.fan.rpm);
+		if (fanRpm != null && fanRpm > 0) thParts.push(Math.round(fanRpm) + ' RPM');
 		pushAxis('thermal', '温控', thSc, thParts.join(' · '));
 	}
 
 	// 6. Storage & Memory
 	var stg = (s.storage && typeof s.storage === 'object') ? s.storage : null;
 	var mem = (s.memory && typeof s.memory === 'object') ? s.memory : null;
+	var totKb = toFiniteNum(stg && stg.total_kb);
 	var fkb = toFiniteNum(stg && stg.free_kb);
 	var upct = toFiniteNum(stg && stg.used_pct);
 	var hasOv = (fkb != null || upct != null);
-	var memTot = toFiniteNum(mem && mem.MemTotal) || 0;
-	var memAvail = toFiniteNum(mem && mem.MemAvailable) || 0;
-	var hasMem = memTot > 0;
+	var memTot = toFiniteNum(mem && mem.MemTotal);
+	var memAvail = toFiniteNum(mem && mem.MemAvailable);
+	var hasMem = (memTot != null && memTot > 0 && memAvail != null && memAvail >= 0);
 	if (!hasOv && !hasMem) {
 		pushAxis('storage', '存储与内存', null, '未采集');
 	} else {
 		var stSc = 100;
 		var stParts = [];
 		if (hasOv) {
-			if (fkb != null && fkb < 5120) stSc -= 55;
-			else if (fkb != null && fkb < 15360) stSc -= 35;
-			else if (upct != null && upct >= 90) stSc -= 25;
-			else if (upct != null && upct >= 80) stSc -= 12;
+			if (totKb != null && totKb > 0 && totKb < 32768 && fkb != null) {
+				var freePct = (fkb / totKb) * 100;
+				if (freePct < 10) stSc -= 55;
+				else if (freePct < 20) stSc -= 35;
+				else if (freePct < 30) stSc -= 15;
+			} else {
+				if (fkb != null && fkb < 5120) stSc -= 55;
+				else if (fkb != null && fkb < 15360) stSc -= 35;
+				else if (upct != null && upct >= 90) stSc -= 25;
+				else if (upct != null && upct >= 80) stSc -= 12;
+			}
 			if (fkb != null) stParts.push('Overlay 剩 ' + fmtKbAi(fkb));
 			else if (upct != null) stParts.push('Overlay 已用 ' + upct + '%');
 		}
@@ -338,7 +559,7 @@ function renderHealthPanel(snap, opts) {
 		var rowChildren = [
 			E('div', { 'class': 'zai-b-head' }, [
 				E('span', { 'class': 'zai-b-name' }, [
-					E('i', { 'class': 'zai-b-ico is-' + ax.status }, ico),
+					E('i', { 'class': 'zai-b-ico is-' + ax.status, 'aria-hidden': 'true' }, ico),
 					ax.label
 				]),
 				E('span', { 'class': 'zai-b-score is-' + ax.status }, ax.score != null ? (ax.score + ' 分') : 'N/A')
@@ -384,10 +605,13 @@ function renderHealthPanel(snap, opts) {
 		var togBtn = E('button', {
 			'type': 'button',
 			'class': 'zai-icon-btn',
+			'aria-expanded': collapsed ? 'false' : 'true',
 			'click': function() {
 				collapsed = !collapsed;
 				bodyNode.style.display = collapsed ? 'none' : '';
 				togBtn.textContent = collapsed ? '展开体检' : '收起';
+				if (togBtn.setAttribute) togBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+				if (typeof opts.onToggleCollapsed === 'function') opts.onToggleCollapsed(collapsed);
 			}
 		}, collapsed ? '展开体检' : '收起');
 		if (collapsed) bodyNode.style.display = 'none';
@@ -399,12 +623,62 @@ function renderHealthPanel(snap, opts) {
 			E('div', { 'class': 'zai-health-title' }, [
 				E('strong', {}, '6 维本地健康体检（零 Token）'),
 				E('span', { 'class': 'zai-health-pill is-' + m.status },
-					(m.overall != null ? (m.overall + ' 分 · ') : '') + stLabel)
+					(m.overall != null ? (m.overall + ' 分 · ') : '') + stLabel + ' · ' + m.probedCount + '/6 项已检')
 			]),
 			E('div', { 'class': 'zai-head-acts' }, headActs)
 		]),
 		bodyNode
 	]);
+}
+
+function exportReport(format, snap, history, modelName) {
+	if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return;
+	var health = computeHealthScores(snap || {});
+	var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+	var content, mime, ext;
+	if (format === 'json') {
+		content = JSON.stringify({
+			exported_at: new Date().toISOString(),
+			model: modelName || '',
+			health: health,
+			snapshot: snap || {},
+			conversation: (history || []).filter(function(m) { return m && !m.uiOnly; })
+		}, null, 2);
+		mime = 'application/json;charset=utf-8';
+		ext = 'json';
+	} else {
+		var md = [
+			'# ZWRT AI 诊断报告',
+			'',
+			'- 导出时间：' + new Date().toISOString(),
+			'- 当前模型：' + (modelName || '未配置'),
+			'- 综合健康评分：' + (health.overall != null ? (health.overall + '/100') : 'N/A') + '（' + health.probedCount + '/6 项已检）',
+			'',
+			'## 6 维本地健康体检',
+			''
+		];
+		health.axes.forEach(function(ax) {
+			md.push('- **' + ax.label + '**：' + (ax.score != null ? (ax.score + ' 分') : 'N/A') + ' — ' + ax.detail);
+		});
+		md.push('', '## 对话记录', '');
+		(history || []).forEach(function(m) {
+			if (!m || m.uiOnly) return;
+			md.push('### ' + (m.role === 'user' ? '用户' : 'AI 诊断建议'), '', String(m.content || ''), '');
+		});
+		md.push('## 脱敏系统快照', '', '```json', JSON.stringify(snap || {}, null, 2), '```', '');
+		content = md.join('\n');
+		mime = 'text/markdown;charset=utf-8';
+		ext = 'md';
+	}
+	var blob = new Blob([ content ], { type: mime });
+	var url = URL.createObjectURL(blob);
+	var a = document.createElement('a');
+	a.href = url;
+	a.download = 'zwrt-ai-report-' + stamp + '.' + ext;
+	document.body.appendChild(a);
+	a.click();
+	document.body.removeChild(a);
+	setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
 }
 
 function ensureStyle() {
@@ -413,21 +687,40 @@ function ensureStyle() {
 	var link = document.createElement('link');
 	link.id = 'zwrt-ai-css';
 	link.rel = 'stylesheet';
-	link.href = L.resource('zwrt-ai/ai.css') + '?v=1.1.0';
+	link.href = L.resource('zwrt-ai/ai.css') + '?v=1.2.0';
 	document.head.appendChild(link);
 }
 
 var instance = baseclass.extend({
 	_root: null,
 	_onKey: null,
+	_prevFocus: null,
+	_prevBodyOverflow: '',
+	_pollTimer: null,
+	_tickTimer: null,
+	_activeJobId: null,
 	_history: [],
 
 	escHtml: escHtml,
+	renderMarkdownNodes: renderMarkdownNodes,
+	buildApiMessages: buildApiMessages,
 	computeHealthScores: computeHealthScores,
 	renderHealthRadarSvg: renderHealthRadarSvg,
 	renderHealthPanel: renderHealthPanel,
+	exportReport: exportReport,
+
+	_clearAsyncTimers: function() {
+		if (this._pollTimer) { clearTimeout(this._pollTimer); this._pollTimer = null; }
+		if (this._tickTimer) { clearInterval(this._tickTimer); this._tickTimer = null; }
+	},
 
 	close: function() {
+		this._clearAsyncTimers();
+		if (this._activeJobId) {
+			var jid = this._activeJobId;
+			this._activeJobId = null;
+			callChatCancel(jid).catch(function() {});
+		}
 		if (this._onKey) {
 			document.removeEventListener('keydown', this._onKey);
 			this._onKey = null;
@@ -435,6 +728,13 @@ var instance = baseclass.extend({
 		if (this._root && this._root.parentNode)
 			this._root.parentNode.removeChild(this._root);
 		this._root = null;
+		if (typeof document !== 'undefined' && document.body) {
+			document.body.style.overflow = this._prevBodyOverflow || '';
+		}
+		if (this._prevFocus && typeof this._prevFocus.focus === 'function') {
+			try { this._prevFocus.focus(); } catch (e) {}
+		}
+		this._prevFocus = null;
 	},
 
 	open: function(initialPrompt) {
@@ -456,6 +756,17 @@ var instance = baseclass.extend({
 		var self = this;
 		var attachSnap = cfg.include_snapshot !== false;
 		var sending = false;
+		var healthCollapsed = !!initialPrompt || self._history.length >= 2;
+		var latestSnap = null;
+		var startTs = 0;
+
+		if (typeof document !== 'undefined') {
+			this._prevFocus = document.activeElement;
+			if (document.body) {
+				this._prevBodyOverflow = document.body.style.overflow || '';
+				document.body.style.overflow = 'hidden';
+			}
+		}
 
 		var backdrop = E('div', { 'class': 'zai-backdrop', 'role': 'dialog', 'aria-modal': 'true', 'aria-label': 'ZWRT AI 运维诊断抽屉' });
 		var panel = E('aside', { 'class': 'zai-drawer' });
@@ -463,23 +774,24 @@ var instance = baseclass.extend({
 		var feed = E('div', { 'class': 'zai-feed' });
 		var snapCb = E('input', { 'type': 'checkbox', 'checked': attachSnap ? 'checked' : null });
 		snapCb.addEventListener('change', function() { attachSnap = !!snapCb.checked; });
-		var latestSnap = null;
 
-		function loadDrawerHealth(forceCollapse) {
+		function loadDrawerHealth(preserveCollapse) {
 			callSnapshot().then(function(r) {
 				if (r && r.ok && r.snapshot) {
 					latestSnap = r.snapshot;
-					paintDrawerHealth(forceCollapse);
+					if (preserveCollapse === true) healthCollapsed = true;
+					paintDrawerHealth();
 				}
 			}).catch(function() {});
 		}
 
-		function paintDrawerHealth(forceCollapse) {
+		function paintDrawerHealth() {
 			healthHost.innerHTML = '';
 			if (!latestSnap) return;
 			healthHost.appendChild(renderHealthPanel(latestSnap, {
 				mode: 'compact',
-				collapsed: (forceCollapse === true) || (self._history.length >= 2),
+				collapsed: healthCollapsed,
+				onToggleCollapsed: function(next) { healthCollapsed = !!next; },
 				onRefresh: function() { loadDrawerHealth(false); },
 				onAskAxis: function(ax) { sendPrompt(ax.prompt); }
 			}));
@@ -488,9 +800,34 @@ var instance = baseclass.extend({
 		var inp = E('textarea', {
 			'class': 'zai-input',
 			'rows': '2',
-			'placeholder': '描述网络或路由器问题（Enter 发送，Shift+Enter 换行）…'
+			'placeholder': '描述网络或路由器问题（Enter 发送，Shift+Enter 换行，Alt+A 呼出）…'
 		});
 		var sendBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-apply' }, '发送');
+		var cancelBtn = E('button', {
+			'type': 'button',
+			'class': 'btn zai-cancel-btn',
+			'style': 'display:none',
+			'click': function() { cancelActiveJob(); }
+		}, '中止生成');
+
+		function setBusy(busy) {
+			sending = busy;
+			sendBtn.disabled = busy;
+			cancelBtn.style.display = busy ? '' : 'none';
+			if (!busy) {
+				self._clearAsyncTimers();
+				self._activeJobId = null;
+				sendBtn.textContent = '发送';
+			}
+		}
+
+		function cancelActiveJob() {
+			var jid = self._activeJobId;
+			setBusy(false);
+			if (jid) callChatCancel(jid).catch(function() {});
+			self._history.push({ role: 'assistant', content: '已中止本次生成', uiOnly: true, isError: true });
+			renderFeed();
+		}
 
 		function renderFeed() {
 			feed.innerHTML = '';
@@ -509,41 +846,111 @@ var instance = baseclass.extend({
 				return;
 			}
 			self._history.forEach(function(m) {
-				feed.appendChild(E('div', { 'class': 'zai-bubble is-' + m.role }, [
-					E('div', { 'class': 'zai-role' }, m.role === 'user' ? '你' : ('AI · ' + (cfg.model || 'assistant'))),
-					E('pre', { 'class': 'zai-text' }, m.content)
-				]));
+				var cls = 'zai-bubble is-' + m.role + (m.isError ? ' is-error' : '');
+				var headActs = [];
+				if (m.role === 'assistant' && !m.isError) {
+					headActs.push(E('button', {
+						'type': 'button',
+						'class': 'zai-copy-btn',
+						'click': function(ev) { copyTextSafe(m.content, ev && ev.currentTarget); }
+					}, '复制回答'));
+				}
+				var bubbleKids = [
+					E('div', { 'class': 'zai-bubble-head' }, [
+						E('div', { 'class': 'zai-role' }, m.role === 'user' ? '你' : ('AI · ' + (m.model || cfg.model || 'assistant'))),
+						E('div', { 'class': 'zai-bubble-acts' }, headActs)
+					])
+				];
+				if (m.reasoning) {
+					bubbleKids.push(E('details', { 'class': 'zai-reasoning' }, [
+						E('summary', {}, '查看推理过程'),
+						E('pre', { 'class': 'zai-text' }, m.reasoning)
+					]));
+				}
+				if (m.role === 'user' || m.isRaw || m.isError) {
+					bubbleKids.push(E('pre', { 'class': 'zai-text' }, m.content));
+				} else {
+					bubbleKids.push(E('div', { 'class': 'zai-md' }, renderMarkdownNodes(m.content)));
+					if (String(m.content || '').indexOf('```') >= 0) {
+						bubbleKids.push(E('div', { 'class': 'zai-hitl-note' },
+							'⚠ 命令仅供参考，请核对后再于 SSH / LuCI 中人工执行，AI 不会自动修改路由器配置。'));
+					}
+				}
+				feed.appendChild(E('div', { 'class': cls }, bubbleKids));
 			});
 			feed.scrollTop = feed.scrollHeight;
+		}
+
+		function handleReplyResult(res) {
+			setBusy(false);
+			if (res && res.ok && res.reply) {
+				self._history.push({
+					role: 'assistant',
+					content: res.reply,
+					reasoning: res.reasoning || null,
+					model: res.model || cfg.model || ''
+				});
+			} else {
+				var errMsg = (res && (res.detail || res.error)) || '请求失败，请检查「系统 → AI 运维诊断」中的 API 配置';
+				self._history.push({ role: 'assistant', content: '⚠ ' + errMsg, uiOnly: true, isError: true });
+			}
+			renderFeed();
+		}
+
+		function pollJob(jobId) {
+			if (!self._root || self._activeJobId !== jobId) return;
+			callChatPoll(jobId).then(function(res) {
+				if (!self._root || self._activeJobId !== jobId) return;
+				if (!res || res.status === 'running') {
+					self._pollTimer = setTimeout(function() { pollJob(jobId); }, 800);
+					return;
+				}
+				handleReplyResult(res);
+			}).catch(function() {
+				if (!self._root || self._activeJobId !== jobId) return;
+				setBusy(false);
+				self._history.push({ role: 'assistant', content: '⚠ 状态轮询失败，请重试', uiOnly: true, isError: true });
+				renderFeed();
+			});
 		}
 
 		function sendPrompt(text) {
 			text = String(text || '').trim();
 			if (!text || sending) return;
-			sending = true;
-			sendBtn.disabled = true;
-			sendBtn.textContent = '思考中…';
+			setBusy(true);
+			startTs = Date.now();
+			sendBtn.textContent = '思考中 0s…';
+			self._tickTimer = setInterval(function() {
+				var sec = Math.max(0, Math.floor((Date.now() - startTs) / 1000));
+				sendBtn.textContent = '思考中 ' + sec + 's…';
+			}, 1000);
+
 			self._history.push({ role: 'user', content: text });
-			if (self._history.length >= 2 && latestSnap) paintDrawerHealth(true);
+			if (self._history.length >= 2 && latestSnap && !healthCollapsed) {
+				healthCollapsed = true;
+				paintDrawerHealth();
+			}
 			renderFeed();
 
-			callChat(self._history, attachSnap).then(function(res) {
-				sending = false;
-				sendBtn.disabled = false;
-				sendBtn.textContent = '发送';
-				if (res && res.ok && res.reply) {
-					self._history.push({ role: 'assistant', content: res.reply });
+			var apiMsgs = buildApiMessages(self._history);
+			callChatStart(apiMsgs, attachSnap).then(function(res) {
+				if (!self._root || !sending) return;
+				if (res && res.ok && res.job_id) {
+					self._activeJobId = res.job_id;
+					self._pollTimer = setTimeout(function() { pollJob(res.job_id); }, 400);
+				} else if (res && res.ok && res.reply) {
+					handleReplyResult(res);
 				} else {
-					var errMsg = (res && (res.detail || res.error)) || '请求失败，请检查「系统 → AI 运维诊断」中的 API 配置';
-					self._history.push({ role: 'assistant', content: '⚠ ' + errMsg });
+					handleReplyResult(res);
 				}
-				renderFeed();
 			}).catch(function() {
-				sending = false;
-				sendBtn.disabled = false;
-				sendBtn.textContent = '发送';
-				self._history.push({ role: 'assistant', content: '⚠ RPC 调用超时或失败' });
-				renderFeed();
+				// Graceful fallback to synchronous chat for older backends
+				if (!self._root || !sending) return;
+				callChat(apiMsgs, attachSnap).then(handleReplyResult).catch(function() {
+					setBusy(false);
+					self._history.push({ role: 'assistant', content: '⚠ RPC 调用超时或失败', uiOnly: true, isError: true });
+					renderFeed();
+				});
 			});
 		}
 		this._sendPrompt = sendPrompt;
@@ -554,6 +961,7 @@ var instance = baseclass.extend({
 			sendPrompt(v);
 		});
 		inp.addEventListener('keydown', function(ev) {
+			if (ev.isComposing || ev.keyCode === 229) return;
 			if (ev.key === 'Enter' && !ev.shiftKey) {
 				ev.preventDefault();
 				var v = inp.value;
@@ -568,6 +976,18 @@ var instance = baseclass.extend({
 				E('span', { 'class': 'zai-model-tag' }, cfg.model || '未配置模型')
 			]),
 			E('div', { 'class': 'zai-head-acts' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'zai-icon-btn',
+					'title': '导出 Markdown 诊断报告',
+					'click': function() { exportReport('md', latestSnap, self._history, cfg.model); }
+				}, '导出MD'),
+				E('button', {
+					'type': 'button',
+					'class': 'zai-icon-btn',
+					'title': '导出 JSON 诊断报告',
+					'click': function() { exportReport('json', latestSnap, self._history, cfg.model); }
+				}, 'JSON'),
 				E('button', {
 					'type': 'button',
 					'class': 'zai-icon-btn',
@@ -597,14 +1017,20 @@ var instance = baseclass.extend({
 					'click': function() {
 						callSnapshot().then(function(r) {
 							if (r && r.ok) {
-								self._history.push({ role: 'assistant', content: '当前脱敏快照预览：\n' + JSON.stringify(r.snapshot, null, 2) });
+								latestSnap = r.snapshot;
+								self._history.push({
+									role: 'assistant',
+									content: '当前脱敏快照预览：\n' + JSON.stringify(r.snapshot, null, 2),
+									uiOnly: true,
+									isRaw: true
+								});
 								renderFeed();
 							}
-						});
+						}).catch(function() {});
 					}
 				}, '预览快照')
 			]),
-			E('div', { 'class': 'zai-comp-row' }, [ inp, sendBtn ])
+			E('div', { 'class': 'zai-comp-row' }, [ inp, cancelBtn, sendBtn ])
 		]);
 
 		panel.appendChild(header);
@@ -626,6 +1052,9 @@ var instance = baseclass.extend({
 		renderFeed();
 		loadDrawerHealth(!!initialPrompt);
 		if (initialPrompt) sendPrompt(initialPrompt);
+		if (inp && typeof inp.focus === 'function') {
+			try { inp.focus(); } catch (e) {}
+		}
 	}
 });
 
@@ -634,6 +1063,16 @@ if (typeof window !== 'undefined') {
 	window.addEventListener('zwrt:open-ai', function(ev) {
 		var p = ev && ev.detail && ev.detail.prompt;
 		instance.open(p);
+	});
+	window.addEventListener('keydown', function(ev) {
+		if (!ev || !ev.altKey || ev.ctrlKey || ev.metaKey) return;
+		if (String(ev.key || '').toLowerCase() !== 'a') return;
+		var t = ev.target;
+		if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable))
+			return;
+		ev.preventDefault();
+		if (instance._root) instance.close();
+		else instance.open();
 	});
 }
 
