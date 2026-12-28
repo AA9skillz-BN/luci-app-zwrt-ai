@@ -152,39 +152,38 @@ class ZwrtAiTests(unittest.TestCase):
             lib = root / "lib"
             lib.mkdir()
             (lib / "uci.uc").write_text(
-                """'use strict';
-let store = {
-	zwrt_ai: { main: { '.type': 'provider', preset: 'deepseek', endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat', api_key: 'sk-super-secret-998877', timeout_sec: '45', include_snapshot: '1' } },
-	turboacc: { config: { fastpath: 'flow_offloading', fastpath_fo_hw: '1', fullcone: '1' } },
-	zwrt_fancontrol: { main: { mode: 'auto' } },
-	zwrt_wizard: { main: { '.type': 'wizard', completed: '0', role: 'main' } },
-	firewall: { cfg01: { '.type': 'defaults', synflood_protect: '1' } },
-	dhcp: { dns0: { '.type': 'dnsmasq', port: '53' } }
-};
-let commitOk = true;
-export function setCommitOk(v) { commitOk = v; };
-export function cursor() {
-	return {
+                f"""'use strict';
+import {{ readfile }} from 'fs';
+let store = {{
+	zwrt_ai: {{ main: {{ '.type': 'provider', preset: 'deepseek', endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat', api_key: 'sk-super-secret-998877', timeout_sec: '45', include_snapshot: '1' }} }},
+	turboacc: {{ config: {{ fastpath: 'flow_offloading', fastpath_fo_hw: '1', fullcone: '1' }} }},
+	zwrt_fancontrol: {{ main: {{ mode: 'auto' }} }},
+	zwrt_wizard: {{ main: {{ '.type': 'wizard', completed: '0', role: 'main' }} }},
+	firewall: {{ cfg01: {{ '.type': 'defaults', synflood_protect: '1' }} }},
+	dhcp: {{ dns0: {{ '.type': 'dnsmasq', port: '53' }} }}
+}};
+export function cursor() {{
+	return {{
 		get: (p, s, o) => (store[p] && store[p][s]) ? store[p][s][o] : null,
-		set: (p, s, o, v) => {
-			if (!store[p]) store[p] = {};
-			if (!store[p][s]) store[p][s] = {};
+		set: (p, s, o, v) => {{
+			if (!store[p]) store[p] = {{}};
+			if (!store[p][s]) store[p][s] = {{}};
 			if (v == null) store[p][s]['.type'] = o;
 			else store[p][s][o] = v;
-		},
-		foreach: (p, t, cb) => {
+		}},
+		foreach: (p, t, cb) => {{
 			if (!store[p]) return;
-			for (let k in keys(store[p])) {
-				if (store[p][k]['.type'] == t) {
-					let cp = { '.name': k };
+			for (let k in keys(store[p])) {{
+				if (store[p][k]['.type'] == t) {{
+					let cp = {{ '.name': k }};
 					for (let fk in keys(store[p][k])) cp[fk] = store[p][k][fk];
 					cb(cp);
-				}
-			}
-		},
-		commit: () => commitOk
-	};
-};
+				}}
+			}}
+		}},
+		commit: () => (readfile('{root}/commit_fail') == null)
+	}};
+}};
 """,
                 encoding="utf-8",
             )
@@ -229,7 +228,7 @@ export function cursor() {
             harness = root / "run.uc"
             harness.write_text(
                 f"""'use strict';
-import {{ setCommitOk }} from 'uci';
+import {{ writefile, unlink }} from 'fs';
 let fn = loadfile('{ROOT / "root/usr/share/rpcd/ucode/zwrt-ai.uc"}', {{ raw_mode: true }});
 let m = fn()['luci.zwrt_ai'];
 let cfg = m.get_config.call();
@@ -260,9 +259,9 @@ let cfgAfterOllama = m.get_config.call();
 let okLan = m.save_config.call({{ args: {{ endpoint: 'http://192.168.1.10:11434/v1/chat/completions', model: 'qwen2.5:7b', api_key: 'short9key' }} }});
 let cfgShortKey = m.get_config.call();
 let okClear = m.save_config.call({{ args: {{ endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat', clear_key: true }} }});
-setCommitOk(false);
+writefile('{root}/commit_fail', '1');
 let commitFail = m.save_config.call({{ args: {{ endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat' }} }});
-setCommitOk(true);
+unlink('{root}/commit_fail');
 let snap = m.snapshot.call();
 let chat = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: '体检一下网络' }}], attach_snapshot: true }} }});
 print(sprintf('%J\\n', {{ cfg, ssrfResults, badKey, okOllama, cfgAfterOllama, okLan, cfgShortKey, okClear, commitFail, snap, chat }}));
@@ -432,15 +431,15 @@ print(sprintf('%J\\n', {{ cfg, ssrfResults, badKey, okOllama, cfgAfterOllama, ok
 let store = {{
 	zwrt_ai: {{ main: {{ '.type': 'provider', preset: 'custom', endpoint: 'http://127.0.0.1:{port}/v1/chat/completions', model: 'test-model', api_key: 'sk-live-secret-token-9999', timeout_sec: '20', include_snapshot: '1' }} }}
 }};
-export function setProv(preset, path, model) {{
-	store.zwrt_ai.main.preset = preset;
-	store.zwrt_ai.main.endpoint = 'http://127.0.0.1:{port}' + path;
-	store.zwrt_ai.main.model = model;
-}};
 export function cursor() {{
 	return {{
 		get: (p, s, o) => (store[p] && store[p][s]) ? store[p][s][o] : null,
-		set: () => {{}},
+		set: (p, s, o, v) => {{
+			if (!store[p]) store[p] = {{}};
+			if (!store[p][s]) store[p][s] = {{}};
+			if (v == null) store[p][s]['.type'] = o;
+			else store[p][s][o] = v;
+		}},
 		foreach: () => {{}},
 		commit: () => true
 	}};
@@ -451,9 +450,12 @@ export function cursor() {{
                 harness = root / "live.uc"
                 harness.write_text(
                     f"""'use strict';
-import {{ setProv }} from 'uci';
 let fn = loadfile('{ROOT / "root/usr/share/rpcd/ucode/zwrt-ai.uc"}', {{ raw_mode: true }});
 let m = fn()['luci.zwrt_ai'];
+function setProv(preset, path, model) {{
+	let r = m.save_config.call({{ args: {{ preset, endpoint: 'http://127.0.0.1:{port}' + path, model, timeout_sec: 20, include_snapshot: true }} }});
+	if (!r || !r.ok) die('setProv failed: ' + sprintf('%J', r));
+}}
 
 // 1. >2.5KB payload must NOT be truncated by writefile(..., 0600)
 let big = '';
