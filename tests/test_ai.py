@@ -19,7 +19,7 @@ class ZwrtAiTests(unittest.TestCase):
     def test_package_layout_contracts_and_syntax(self):
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn("PKG_NAME:=luci-app-zwrt-ai", makefile)
-        self.assertIn("PKG_VERSION:=1.2.0", makefile)
+        self.assertIn("PKG_VERSION:=1.2.1", makefile)
         self.assertIn("+ucode-mod-fs", makefile)
         self.assertIn("+ucode-mod-uci", makefile)
         self.assertIn("PKGARCH:=all", makefile)
@@ -55,15 +55,17 @@ class ZwrtAiTests(unittest.TestCase):
         self.assertIn("'require baseclass'", drawer_js)
         self.assertIn("zwrt:open-ai", drawer_js)
         self.assertIn("computeHealthScores", drawer_js)
-        self.assertIn("?v=1.2.0", drawer_js)
-        self.assertNotIn("?v=1.1.0", drawer_js)
-        for token in ("ev.isComposing", "Alt", "chat_start", "chat_poll", "chat_cancel", "exportReport", "aria-expanded", "renderMarkdownNodes", "buildApiMessages"):
+        self.assertIn("?v=1.2.1", drawer_js)
+        self.assertNotIn("?v=1.2.0", drawer_js)
+        for token in ("ev.isComposing", "Alt", "KeyA", "_opening", "chat_start", "chat_poll", "chat_cancel", "exportReport", "aria-expanded", "renderMarkdownNodes", "buildApiMessages"):
             self.assertIn(token, drawer_js, f"drawer.js missing {token}")
 
         overview_js = (ROOT / "htdocs/luci-static/resources/view/zwrt-ai/overview.js").read_text(encoding="utf-8")
         self.assertIn("renderHealthPanel", overview_js)
-        self.assertIn("?v=1.2.0", overview_js)
-        self.assertNotIn("?v=1.1.0", overview_js)
+        self.assertIn("?v=1.2.1", overview_js)
+        self.assertNotIn("?v=1.2.0", overview_js)
+        self.assertIn("0600 权限受控存储于 UCI", overview_js)
+        self.assertNotIn("0600 加密权限", overview_js)
         for token in ("deepseek-reasoner", "anthropic", "test_connection", "ui.addNotification", ".catch(", "showModal"):
             self.assertIn(token, overview_js, f"overview.js missing {token}")
 
@@ -88,6 +90,7 @@ class ZwrtAiTests(unittest.TestCase):
         self.assertIn("chat_poll", uc)
         self.assertIn("chat_cancel", uc)
         self.assertIn("test_connection", uc)
+        self.assertIn("clock(true)", uc)
         self.assertIn("expandIpv6Groups", uc)
         self.assertIn("job_crashed", uc)
         self.assertIn("upstream_timeout", uc)
@@ -97,7 +100,7 @@ class ZwrtAiTests(unittest.TestCase):
         self.assertIn("synflood_protect", uc)
         self.assertIn("127.0.0.1", uc)
         self.assertIn("type(c.foreach) == 'function'", uc)
-        self.assertIn("version: '1.2.0'", uc)
+        self.assertIn("version: '1.2.1'", uc)
         # Final review fix (Important #1): noresolv=1 uses only static_count and skips /domain/ rules
         self.assertIn("substr(a, 0, 1) == '/'", uc)
         self.assertIn("if (noresolv)", uc)
@@ -278,7 +281,7 @@ print(sprintf('%J\\n', {{ cfg, ssrfResults, badKey, okOllama, cfgAfterOllama, ok
             self.assertNotIn("api_key", out["cfg"], "must never expose plaintext API key")
             self.assertTrue(out["cfg"]["has_api_key"])
             self.assertEqual(out["cfg"]["api_key_masked"], "sk-s***8877")
-            self.assertEqual(out["cfg"]["version"], "1.2.0")
+            self.assertEqual(out["cfg"]["version"], "1.2.1")
             self.assertTrue(all(x is False for x in out["ssrfResults"]), f"All SSRF cases must be rejected: {out['ssrfResults']}")
             self.assertFalse(out["badKey"]["ok"])
             self.assertTrue(out["okOllama"]["ok"])
@@ -558,6 +561,9 @@ print(sprintf('%J\\n', {{ rBig, rAnthro, rReas, r401, r429, r502, rBadJson, rCon
                 self.assertEqual(out["rBadJson"]["error"], "invalid_json_response")
                 # Connection test + async poll + cancel + dead-PID crash detection
                 self.assertTrue(out["rConn"]["ok"])
+                self.assertIsInstance(out["rConn"]["latency_ms"], int)
+                self.assertGreaterEqual(out["rConn"]["latency_ms"], 0)
+                self.assertLess(out["rConn"]["latency_ms"], 5000)
                 self.assertTrue(out["st"]["ok"] and out["st"]["job_id"])
                 self.assertEqual(out["polled"]["status"], "done")
                 self.assertTrue(out["polled"]["ok"])
@@ -802,6 +808,18 @@ const mod2 = new Function('baseclass', 'rpc', 'L', 'E', src)(baseclass, rpc2, L,
   resolveStart({{ ok: true, job_id: 'late_job_99' }});
   await new Promise(r => setTimeout(r, 10));
   assert.deepStrictEqual(cancelIds, ['late_job_99'], 'closing while chat_start in flight must cancel late job_id');
+
+  // Patch v1.2.1: macOS Option+A (ev.key === 'å', ev.code === 'KeyA') triggers drawer open
+  let winListeners = {{}};
+  globalThis.window = {{ addEventListener(ev, fn) {{ (winListeners[ev] = winListeners[ev] || []).push(fn); }} }};
+  const mod3 = new Function('baseclass', 'rpc', 'L', 'E', src)(baseclass, rpc2, L, makeEl);
+  let openedCount = 0;
+  mod3.open = () => {{ openedCount++; return Promise.resolve(); }};
+  assert.ok(Array.isArray(winListeners.keydown) && winListeners.keydown.length > 0);
+  winListeners.keydown.forEach(fn => fn({{ altKey: true, ctrlKey: false, metaKey: false, key: 'å', code: 'KeyA', target: {{ tagName: 'DIV' }}, preventDefault() {{}} }}));
+  assert.strictEqual(openedCount, 1, 'macOS Option+A (code KeyA) must open AI drawer');
+  delete globalThis.window;
+
   console.log('ai-viz-ok');
 }})().catch(e => {{ console.error(e); process.exit(1); }});
 """

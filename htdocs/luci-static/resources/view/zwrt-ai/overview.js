@@ -44,7 +44,7 @@ return view.extend({
 			var link = document.createElement('link');
 			link.id = 'zwrt-ai-css';
 			link.rel = 'stylesheet';
-			link.href = L.resource('zwrt-ai/ai.css') + '?v=1.2.0';
+			link.href = L.resource('zwrt-ai/ai.css') + '?v=1.2.1';
 			document.head.appendChild(link);
 		}
 
@@ -227,7 +227,7 @@ return view.extend({
 						E('div', { 'class': 'zai-field' }, [ E('label', {}, '快速预设（支持 OpenAI 兼容 / Anthropic / DeepSeek-R1）'), presetSel ]),
 						E('div', { 'class': 'zai-field' }, [ E('label', {}, 'API 端点 URL（公网强制 HTTPS，本地 Ollama 允许 HTTP）'), epInp ]),
 						E('div', { 'class': 'zai-field' }, [ E('label', {}, '模型名称'), modInp ]),
-						E('div', { 'class': 'zai-field' }, [ E('label', {}, 'API Key（0600 加密权限存储于 UCI，不回传明文）'), keyInp ]),
+						E('div', { 'class': 'zai-field' }, [ E('label', {}, 'API Key（0600 权限受控存储于 UCI，不回传明文）'), keyInp ]),
 						E('div', { 'class': 'zai-field' }, [ E('label', {}, '请求超时（秒，5–120）'), toutInp ]),
 						E('label', { 'class': 'cbi-checkbox' }, [ snapCb, E('span', {}, '提问时默认附带脱敏系统快照') ]),
 						E('div', { 'class': 'zai-acts' }, [ saveBtn, testBtn, clearBtn ]),

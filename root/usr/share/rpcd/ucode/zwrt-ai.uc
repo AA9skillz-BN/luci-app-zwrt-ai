@@ -7,7 +7,7 @@ import {
 import { cursor } from 'uci';
 
 const SYSROOT = getenv('ZWRT_AI_SYSROOT') || '';
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const MAX_HISTORY_MSGS = 16;
 const MAX_ACTIVE_JOBS = 2;
 const JOB_STALE_SECS = 180;
@@ -1110,6 +1110,13 @@ function shouldMockHttp() {
 	return length(SYSROOT) > 0 && getenv('ZWRT_AI_EXEC_HTTP') != '1';
 }
 
+function monotonicMs() {
+	let c = clock(true);
+	if (type(c) == 'array' && length(c) >= 2)
+		return int(c[0]) * 1000 + int(c[1] / 1000000);
+	return time() * 1000;
+}
+
 function executeSyncRequest(prov, built) {
 	let rdir = ensureRunDir();
 	if (!rdir)
@@ -1167,7 +1174,7 @@ const methods = {
 			if (tout < 5 || tout > 120) tout = 45;
 			return {
 				ok: true,
-				version: '1.2.0',
+				version: '1.2.1',
 				preset: '' + (c.get('zwrt_ai', 'main', 'preset') || 'deepseek'),
 				endpoint: '' + (c.get('zwrt_ai', 'main', 'endpoint') || 'https://api.deepseek.com/v1/chat/completions'),
 				model: '' + (c.get('zwrt_ai', 'main', 'model') || 'deepseek-chat'),
@@ -1240,7 +1247,7 @@ const methods = {
 			if (shouldMockHttp())
 				return { ok: true, mocked: true, http_code: 200, latency_ms: 12, model: prov.model };
 
-			let t0 = time();
+			let t0 = monotonicMs();
 			let testProv = {
 				preset: prov.preset,
 				endpoint: prov.endpoint,
@@ -1250,7 +1257,8 @@ const methods = {
 			};
 			let built = buildProviderRequest(testProv, [{ role: 'user', content: 'Reply OK' }], false);
 			let res = executeSyncRequest(testProv, built);
-			res.latency_ms = (time() - t0) * 1000;
+			let elapsedMs = monotonicMs() - t0;
+			res.latency_ms = elapsedMs >= 0 ? elapsedMs : 0;
 			return res;
 		}
 	},

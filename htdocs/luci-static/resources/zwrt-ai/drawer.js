@@ -687,12 +687,13 @@ function ensureStyle() {
 	var link = document.createElement('link');
 	link.id = 'zwrt-ai-css';
 	link.rel = 'stylesheet';
-	link.href = L.resource('zwrt-ai/ai.css') + '?v=1.2.0';
+	link.href = L.resource('zwrt-ai/ai.css') + '?v=1.2.1';
 	document.head.appendChild(link);
 }
 
 var instance = baseclass.extend({
 	_root: null,
+	_opening: false,
 	_onKey: null,
 	_prevFocus: null,
 	_prevBodyOverflow: '',
@@ -728,6 +729,7 @@ var instance = baseclass.extend({
 		if (this._root && this._root.parentNode)
 			this._root.parentNode.removeChild(this._root);
 		this._root = null;
+		this._opening = false;
 		if (typeof document !== 'undefined' && document.body) {
 			document.body.style.overflow = this._prevBodyOverflow || '';
 		}
@@ -744,11 +746,16 @@ var instance = baseclass.extend({
 			if (initialPrompt) this._sendPrompt(initialPrompt);
 			return Promise.resolve();
 		}
+		if (this._opening)
+			return Promise.resolve();
+		this._opening = true;
 
 		return callGetConfig().then(function(cfg) {
-			self._mount(cfg || {}, initialPrompt);
+			self._opening = false;
+			if (!self._root) self._mount(cfg || {}, initialPrompt);
 		}).catch(function() {
-			self._mount({}, initialPrompt);
+			self._opening = false;
+			if (!self._root) self._mount({}, initialPrompt);
 		});
 	},
 
@@ -1073,7 +1080,7 @@ if (typeof window !== 'undefined') {
 	});
 	window.addEventListener('keydown', function(ev) {
 		if (!ev || !ev.altKey || ev.ctrlKey || ev.metaKey) return;
-		if (String(ev.key || '').toLowerCase() !== 'a') return;
+		if (String(ev.key || '').toLowerCase() !== 'a' && ev.code !== 'KeyA') return;
 		var t = ev.target;
 		if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable))
 			return;
