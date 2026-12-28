@@ -70,6 +70,7 @@ class ZwrtAiTests(unittest.TestCase):
         uc = (ROOT / "root/usr/share/rpcd/ucode/zwrt-ai.uc").read_text(encoding="utf-8")
         self.assertNotIn("(?:", uc)
         self.assertNotIn("/\\x00/", uc)
+        self.assertNotRegex(uc, r"\bfinally\b", "ucode does not support try/finally; use try/catch + cleanup")
         # RF-1: musl POSIX ERE & ucode C runtime hygiene
         self.assertNotRegex(uc, r"/[^/\n]*\\[bsdw]", "zwrt-ai.uc must not use GNU regex escapes \\b/\\s/\\d/\\w on musl")
         for js_meth in (".toUpperCase(", ".toLowerCase(", ".startsWith(", ".endsWith(", ".includes("):

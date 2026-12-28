@@ -1126,31 +1126,36 @@ function executeSyncRequest(prov, built) {
 	let errFile = jobDir + '/err.txt';
 	let codeFile = jobDir + '/code.txt';
 
+	let res = null;
 	try {
-		if (!writePrivateExcl(bodyFile, built.bodyJson))
-			return { ok: false, error: 'write_body_failed', detail: '写入请求体失败' };
-		if (!writePrivateExcl(cfgFile, built.curlCfg))
-			return { ok: false, error: 'write_cfg_failed', detail: '写入 curl 配置失败' };
-		if (!writePrivateExcl(outFile, '') || !writePrivateExcl(errFile, '') || !writePrivateExcl(codeFile, ''))
-			return { ok: false, error: 'write_tmp_failed', detail: '创建临时响应文件失败' };
+		res = (function() {
+			if (!writePrivateExcl(bodyFile, built.bodyJson))
+				return { ok: false, error: 'write_body_failed', detail: '写入请求体失败' };
+			if (!writePrivateExcl(cfgFile, built.curlCfg))
+				return { ok: false, error: 'write_cfg_failed', detail: '写入 curl 配置失败' };
+			if (!writePrivateExcl(outFile, '') || !writePrivateExcl(errFile, '') || !writePrivateExcl(codeFile, ''))
+				return { ok: false, error: 'write_tmp_failed', detail: '创建临时响应文件失败' };
 
-		let shCmd = 'umask 077; '
-			+ 'curl -sS --proto =http,https --max-redirs 0 --max-filesize 262144 '
-			+ '-K ' + shellSq(cfgFile)
-			+ ' -X POST --data-binary ' + shellSq('@' + bodyFile)
-			+ ' -o ' + shellSq(outFile)
-			+ ' -w ' + shellSq('%{http_code}')
-			+ ' >' + shellSq(codeFile)
-			+ ' 2>' + shellSq(errFile)
-			+ ' </dev/null';
-		let rc = system(['sh', '-c', shCmd]);
-		let rawResp = readfile(outFile) || '';
-		let errText = readfile(errFile) || '';
-		let httpCode = parseIntSafe(trim(readfile(codeFile) || ''), 0);
-		return parseUpstreamResponse(rc, httpCode, rawResp, errText, built.anthro, prov.model);
-	} finally {
-		removeDirRecursive(jobDir);
+			let shCmd = 'umask 077; '
+				+ 'curl -sS --proto =http,https --max-redirs 0 --max-filesize 262144 '
+				+ '-K ' + shellSq(cfgFile)
+				+ ' -X POST --data-binary ' + shellSq('@' + bodyFile)
+				+ ' -o ' + shellSq(outFile)
+				+ ' -w ' + shellSq('%{http_code}')
+				+ ' >' + shellSq(codeFile)
+				+ ' 2>' + shellSq(errFile)
+				+ ' </dev/null';
+			let rc = system(['sh', '-c', shCmd]);
+			let rawResp = readfile(outFile) || '';
+			let errText = readfile(errFile) || '';
+			let httpCode = parseIntSafe(trim(readfile(codeFile) || ''), 0);
+			return parseUpstreamResponse(rc, httpCode, rawResp, errText, built.anthro, prov.model);
+		})();
+	} catch (e) {
+		res = { ok: false, error: 'internal_error', detail: '' + e };
 	}
+	removeDirRecursive(jobDir);
+	return res;
 }
 
 const methods = {
