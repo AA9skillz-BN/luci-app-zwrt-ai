@@ -934,19 +934,26 @@ var instance = baseclass.extend({
 
 			var apiMsgs = buildApiMessages(self._history);
 			callChatStart(apiMsgs, attachSnap).then(function(res) {
-				if (!self._root || !sending) return;
-				if (res && res.ok && res.job_id) {
+				if (!self._root || !sending) {
+					if (res && res.job_id) callChatCancel(res.job_id).catch(function() {});
+					return;
+				}
+				if (res && res.ok && res.reply) {
+					handleReplyResult(res);
+				} else if (res && res.ok && res.job_id) {
 					self._activeJobId = res.job_id;
 					self._pollTimer = setTimeout(function() { pollJob(res.job_id); }, 400);
-				} else if (res && res.ok && res.reply) {
-					handleReplyResult(res);
 				} else {
 					handleReplyResult(res);
 				}
 			}).catch(function() {
 				// Graceful fallback to synchronous chat for older backends
 				if (!self._root || !sending) return;
-				callChat(apiMsgs, attachSnap).then(handleReplyResult).catch(function() {
+				callChat(apiMsgs, attachSnap).then(function(res) {
+					if (!self._root || !sending) return;
+					handleReplyResult(res);
+				}).catch(function() {
+					if (!self._root || !sending) return;
 					setBusy(false);
 					self._history.push({ role: 'assistant', content: '⚠ RPC 调用超时或失败', uiOnly: true, isError: true });
 					renderFeed();

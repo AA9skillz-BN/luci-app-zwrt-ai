@@ -87,6 +87,12 @@ class ZwrtAiTests(unittest.TestCase):
         self.assertIn("chat_poll", uc)
         self.assertIn("chat_cancel", uc)
         self.assertIn("test_connection", uc)
+        self.assertIn("expandIpv6Groups", uc)
+        self.assertIn("job_crashed", uc)
+        self.assertIn("upstream_timeout", uc)
+        self.assertIn("response_too_large", uc)
+        self.assertIn("cancelled", uc)
+        self.assertIn('rc != 0 && httpCode < 400', uc)
         self.assertIn("synflood_protect", uc)
         self.assertIn("127.0.0.1", uc)
         self.assertIn("type(c.foreach) == 'function'", uc)
@@ -206,7 +212,7 @@ export function cursor() {
                 ("tmp/zwrt-fix-cache.json", json.dumps({"pending_count": 2, "critical_count": 1})),
                 ("tmp/zwrt-ota-check.json", json.dumps({"update": True, "latest": "v2026.12.28"})),
                 ("tmp/zwrt-store-hotlist-cache.json", json.dumps({"ts": now_ts, "data": {"updates_count": 3}})),
-                ("tmp/mock-dmesg-err", "wifi0: client aa:bb:cc:dd:ee:ff dash 11-22-33-44-55-66 imsi 460115674800448 861234567890123 pub 1.2.3.4 lan 192.168.1.50 v6 240e:1234::50 password=mySecret99 Bearer tokSecret123 sk-abcdef1234567890\n"),
+                ("tmp/mock-dmesg-err", "wifi0: client aa:bb:cc:dd:ee:ff dash 11-22-33-44-55-66 imsi 460115674800448 861234567890123 pub 1.2.3.4 lan 192.168.1.50 v6 240e:1234::50 password=mySecret99 password=\"quotedSec1\" api_key='quotedKey2' token: \"quotedTok3\" Bearer tokSecret123 sk-abcdef1234567890\n"),
                 ("tmp/fm350.cache.status", f"{now_ts}\n" + json.dumps({
                     "status": {
                         "pdp": {"active": True, "apn": "ctnet", "ipv4": "10.99.88.77"},
@@ -235,6 +241,11 @@ let ssrfCases = [
 	'http://0x7f000001:11434/v1/chat/completions',
 	'http://2130706433:11434/v1/chat/completions',
 	'http://[::ffff:169.254.169.254]/v1',
+	'https://[0000:0000:0000:0000:0000:ffff:a9fe:a9fe]/v1',
+	'https://[0::ffff:7f00:1]/v1',
+	'https://[0000::1]/v1',
+	'https://[0000::]/v1',
+	'https://[fe81::1]/v1',
 	'http://api.openai.com/v1/chat/completions',
 	'https://user:pass@api.openai.com/v1/chat/completions',
 	'https://api.openai.com/v1\\\\'
@@ -282,7 +293,7 @@ print(sprintf('%J\\n', {{ cfg, ssrfResults, badKey, okOllama, cfgAfterOllama, ok
 
             snap_obj = out["snap"]["snapshot"]
             snap_str = json.dumps(snap_obj, ensure_ascii=False)
-            for leaked in ("861234567890123", "10.99.88.77", "aa:bb:cc:dd:ee:ff", "11-22-33-44-55-66", "460115674800448", "1.2.3.4", "240e:1234::50", "mySecret99", "tokSecret123", "sk-abcdef1234567890", "223.5.5.5", "119.29.29.29", "0101A8C0"):
+            for leaked in ("861234567890123", "10.99.88.77", "aa:bb:cc:dd:ee:ff", "11-22-33-44-55-66", "460115674800448", "1.2.3.4", "240e:1234::50", "mySecret99", "quotedSec1", "quotedKey2", "quotedTok3", "tokSecret123", "sk-abcdef1234567890", "223.5.5.5", "119.29.29.29", "0101A8C0"):
                 self.assertNotIn(leaked, snap_str, f"Sensitive token leaked in snapshot: {leaked}")
             self.assertIn("192.168.1.50", snap_str, "RFC1918 LAN IP should remain readable for local diagnostics")
             self.assertEqual(snap_obj["device"]["cpu_cores"], 2)
@@ -380,6 +391,9 @@ print(sprintf('%J\\n', {{ cfg, ssrfResults, badKey, okOllama, cfgAfterOllama, ok
                 elif self.path == "/v1/err502":
                     payload = b"<html><body>502 Bad Gateway</body></html>"
                     self.send_response(502)
+                elif self.path == "/v1/badjson":
+                    payload = b"not-json-payload"
+                    self.send_response(200)
                 elif self.path == "/v1/messages":
                     payload = json.dumps({"content": [{"type": "text", "text": "claude-ok"}]}).encode()
                     self.send_response(200)
@@ -464,6 +478,8 @@ setProv('custom', '/v1/err429', 'test-model');
 let r429 = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: 'hi' }}], attach_snapshot: false }} }});
 setProv('custom', '/v1/err502', 'test-model');
 let r502 = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: 'hi' }}], attach_snapshot: false }} }});
+setProv('custom', '/v1/badjson', 'test-model');
+let rBadJson = m.chat.call({{ args: {{ messages: [{{ role: 'user', content: 'hi' }}], attach_snapshot: false }} }});
 
 // 5. test_connection
 setProv('custom', '/v1/chat/completions', 'test-model');
@@ -481,10 +497,19 @@ for (let i = 0; i < 30; i++) {{
 // 7. Async chat_start (slow) -> chat_cancel
 setProv('custom', '/v1/slow', 'test-model');
 let stSlow = m.chat_start.call({{ args: {{ messages: [{{ role: 'user', content: 'cancel-me' }}], attach_snapshot: false }} }});
-system(['sleep', '0.15']);
+system(['sleep', '0.2']);
 let cancelled = m.chat_cancel.call({{ args: {{ job_id: stSlow.job_id }} }});
 
-print(sprintf('%J\\n', {{ rBig, rAnthro, rReas, r401, r429, r502, rConn, st, polled, stSlow, cancelled }}));
+// 8. Dead PID detection in chat_poll (job_crashed)
+import {{ mkdir, writefile }} from 'fs';
+let deadId = 'deadjob_000001';
+let deadDir = '{run_dir}/job-' + deadId;
+mkdir(deadDir, 448);
+writefile(deadDir + '/meta.json', sprintf('%J', {{ started: time() - 5, model: 'test-model', anthro: false, tout: 20 }}));
+writefile(deadDir + '/pid', '999999\\n');
+let deadPoll = m.chat_poll.call({{ args: {{ job_id: deadId }} }});
+
+print(sprintf('%J\\n', {{ rBig, rAnthro, rReas, r401, r429, r502, rBadJson, rConn, st, polled, stSlow, cancelled, deadPoll }}));
 """,
                     encoding="utf-8",
                 )
@@ -526,12 +551,17 @@ print(sprintf('%J\\n', {{ rBig, rAnthro, rReas, r401, r429, r502, rConn, st, pol
                 self.assertFalse(out["r502"]["ok"])
                 self.assertEqual(out["r502"]["http_code"], 502)
                 self.assertNotIn("<html>", out["r502"].get("detail", ""))
-                # Connection test + async poll + cancel
+                self.assertFalse(out["rBadJson"]["ok"])
+                self.assertEqual(out["rBadJson"]["error"], "invalid_json_response")
+                # Connection test + async poll + cancel + dead-PID crash detection
                 self.assertTrue(out["rConn"]["ok"])
                 self.assertTrue(out["st"]["ok"] and out["st"]["job_id"])
                 self.assertEqual(out["polled"]["status"], "done")
                 self.assertTrue(out["polled"]["ok"])
                 self.assertTrue(out["cancelled"]["ok"])
+                self.assertTrue(out["cancelled"]["cancelled"], "slow curl job must actually be killed")
+                self.assertFalse(out["deadPoll"]["ok"])
+                self.assertEqual(out["deadPoll"]["error"], "job_crashed")
                 # Security: run_dir is 0700 and contains zero leftover temp/job files
                 self.assertEqual(run_dir.stat().st_mode & 0o777, 0o700)
                 self.assertEqual(list(run_dir.iterdir()), [], "All temp/job files must be cleaned up")
@@ -554,6 +584,7 @@ function makeEl(tag, attrs, children) {{
   const el = {{
     tagName: tag.toUpperCase(),
     attrs: attrs || {{}},
+    style: {{}},
     children: [],
     _innerHTML: '',
     addEventListener(ev, fn) {{ (listeners[ev] = listeners[ev] || []).push(fn); }},
@@ -729,7 +760,47 @@ const bigHist = [];
 for (let i = 0; i < 24; i++) bigHist.push({{ role: i % 2 === 0 ? 'user' : 'assistant', content: 'm' + i }});
 const capped = mod.buildApiMessages(bigHist);
 assert.ok(capped.length <= 16 && capped[0].role === 'user');
-console.log('ai-viz-ok');
+
+// 11) Final review fix (Important #5): mocked reply+job_id resolves directly without polling, and in-flight cancel cancels returned job_id
+let pollCalls = 0;
+let cancelIds = [];
+let resolveStart = null;
+const rpc2 = {{
+  declare: (spec) => (...args) => {{
+    if (spec.method === 'get_config') return Promise.resolve({{ model: 'test-m', include_snapshot: false }});
+    if (spec.method === 'snapshot') return Promise.resolve({{ ok: true, snapshot: {{}} }});
+    if (spec.method === 'chat_start') return new Promise(r => {{ resolveStart = r; }});
+    if (spec.method === 'chat_poll') {{ pollCalls++; return Promise.resolve({{ ok: false, error: 'job_not_found' }}); }}
+    if (spec.method === 'chat_cancel') {{ cancelIds.push(args[0]); return Promise.resolve({{ ok: true }}); }}
+    return Promise.resolve({{ ok: false }});
+  }}
+}};
+globalThis.document = {{
+  activeElement: null,
+  body: {{ style: {{}}, appendChild(el) {{ el.parentNode = this; }}, removeChild(el) {{ el.parentNode = null; }} }},
+  head: {{ appendChild() {{}} }},
+  getElementById: () => ({{}}),
+  createElement: (t) => makeEl(t, {{}}),
+  addEventListener() {{}},
+  removeEventListener() {{}}
+}};
+const mod2 = new Function('baseclass', 'rpc', 'L', 'E', src)(baseclass, rpc2, L, makeEl);
+(async () => {{
+  await mod2.open('hi-mock');
+  assert.strictEqual(typeof resolveStart, 'function');
+  resolveStart({{ ok: true, mocked: true, job_id: 'mock_job_0001', reply: 'mock-ok' }});
+  await new Promise(r => setTimeout(r, 10));
+  assert.strictEqual(pollCalls, 0, 'reply with mocked job_id must NOT call chat_poll');
+  assert.ok(mod2._history.some(m => m.content === 'mock-ok'), 'mocked reply must append to history');
+
+  // Cancel while chat_start is still in flight -> must cancel returned job_id once promise settles
+  mod2._sendPrompt('cancel-in-flight');
+  mod2.close();
+  resolveStart({{ ok: true, job_id: 'late_job_99' }});
+  await new Promise(r => setTimeout(r, 10));
+  assert.deepStrictEqual(cancelIds, ['late_job_99'], 'closing while chat_start in flight must cancel late job_id');
+  console.log('ai-viz-ok');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
 """
         res = subprocess.run([NODE, "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)

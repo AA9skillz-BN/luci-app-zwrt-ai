@@ -138,6 +138,55 @@ function isPrivateOrLoopbackV4(ip) {
 	return false;
 }
 
+function parseHex16(s) {
+	if (type(s) != 'string' || length(s) < 1 || length(s) > 4 || !match(s, /^[0-9a-f]+$/))
+		return null;
+	let v = 0;
+	for (let i = 0; i < length(s); i++) {
+		let c = ord(s, i);
+		let d = (c >= 48 && c <= 57) ? (c - 48) : (c - 97 + 10);
+		v = v * 16 + d;
+	}
+	return v;
+}
+
+function expandIpv6Groups(host) {
+	if (type(host) != 'string' || !match(host, /^[0-9a-f:]+$/) || index(host, ':') < 0)
+		return null;
+	let dbl = index(host, '::');
+	let left = [];
+	let right = [];
+	if (dbl >= 0) {
+		if (index(substr(host, dbl + 2), '::') >= 0)
+			return null;
+		let ls = substr(host, 0, dbl);
+		let rs = substr(host, dbl + 2);
+		left = length(ls) ? split(ls, ':') : [];
+		right = length(rs) ? split(rs, ':') : [];
+		if (length(left) + length(right) > 7)
+			return null;
+	} else {
+		left = split(host, ':');
+		if (length(left) != 8)
+			return null;
+	}
+	let groups = [];
+	for (let p in left) {
+		let v = parseHex16(p);
+		if (v == null) return null;
+		push(groups, v);
+	}
+	let pad = 8 - length(left) - length(right);
+	for (let i = 0; i < pad; i++)
+		push(groups, 0);
+	for (let p in right) {
+		let v = parseHex16(p);
+		if (v == null) return null;
+		push(groups, v);
+	}
+	return (length(groups) == 8) ? groups : null;
+}
+
 function isSafeEndpoint(u) {
 	if (type(u) != 'string' || length(u) < 10 || length(u) > 256)
 		return false;
@@ -200,17 +249,29 @@ function isSafeEndpoint(u) {
 	}
 
 	if (isV6) {
-		if (!match(host, /^[0-9a-f:]+$/) || index(host, ':') < 0)
+		let g = expandIpv6Groups(host);
+		if (!g)
 			return false;
-		if (host == '::' || index(host, '::ffff:') == 0 || index(host, '0:0:0:0:0:ffff:') == 0)
+		let first5Zero = (g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0);
+		// Block unspecified :: and IPv4-mapped ::ffff:0:0/96
+		if (first5Zero && g[5] == 0 && g[6] == 0 && g[7] == 0)
 			return false;
-		if (index(host, 'fe80:') == 0 || host == 'fd00:ec2::254')
+		if (first5Zero && g[5] == 0xffff)
 			return false;
-		if (host == '::1' || host == '0:0:0:0:0:0:0:1') {
+		// Loopback ::1 (normalized): block admin ports (omitted, 80, 443)
+		if (first5Zero && g[5] == 0 && g[6] == 0 && g[7] == 1) {
 			if (port == null || port == 80 || port == 443)
 				return false;
 			return true;
 		}
+		// Block deprecated IPv4-compatible ::/96
+		if (first5Zero && g[5] == 0)
+			return false;
+		// Block link-local fe80::/10 and AWS IMDSv6 fd00:ec2::254
+		if ((g[0] & 0xffc0) == 0xfe80)
+			return false;
+		if (g[0] == 0xfd00 && g[1] == 0x0ec2 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 0x0254)
+			return false;
 		return (scheme == 'https');
 	}
 
@@ -271,9 +332,12 @@ function redactText(s) {
 	// 2. Bearer tokens and sk-* API keys
 	out = replace(out, /Bearer[ \t]+[^ \t\r\n,;'"<>]+/gi, 'Bearer <REDACTED>');
 	out = replace(out, /sk-[A-Za-z0-9_-]{12,}/g, '<API_KEY>');
-	// 3. Inline secret key=value pairs
-	out = replace(out, /(password|passwd|psk|secret|token|api_key|apikey)([ \t]*[:=][ \t]*)[^ \t,;'"\r\n]+/gi,
-		function(m, k, sep) { return k + sep + '<REDACTED>'; });
+	// 3. Inline secret key=value pairs (both quoted and unquoted)
+	out = replace(out, /(password|passwd|psk|secret|token|api_key|apikey)([ \t]*[:=][ \t]*)("[^"\r\n]*"|'[^'\r\n]*'|[^ \t,;'"\r\n]+)/gi,
+		function(m, k, sep, val) {
+			let q = (substr(val, 0, 1) == '"' || substr(val, 0, 1) == "'") ? substr(val, 0, 1) : '';
+			return k + sep + q + '<REDACTED>' + q;
+		});
 	// 4. 14-20 digit numeric IDs (IMSI/IMEI/ICCID) via musl-safe POSIX ERE (2 passes for adjacent IDs)
 	for (let p = 0; p < 2; p++) {
 		out = replace(out, /(^|[^0-9])([0-9]{14,20})([^0-9]|$)/g,
@@ -873,6 +937,15 @@ function extractErrorDetail(parsed, rawResp) {
 	return substr(stripped, 0, 200);
 }
 
+function isJobPidAlive(jobDir, jid) {
+	let pidStr = trim(readfile(jobDir + '/pid') || '');
+	if (!match(pidStr, /^[0-9]+$/))
+		return { known: false, alive: false, pid: '' };
+	let cmdline = readfile('/proc/' + pidStr + '/cmdline') || '';
+	let alive = (index(cmdline, 'curl') >= 0 && index(cmdline, jid) >= 0);
+	return { known: true, alive: alive, pid: pidStr };
+}
+
 function mapHttpErrorMessage(httpCode) {
 	if (httpCode == 401 || httpCode == 403)
 		return 'API Key 无效或无访问权限 (HTTP ' + httpCode + ')';
@@ -886,13 +959,31 @@ function mapHttpErrorMessage(httpCode) {
 }
 
 function parseUpstreamResponse(rc, httpCode, rawResp, errText, anthro, model) {
-	if (rc != 0 && httpCode == 0) {
+	if (rc != 0 && httpCode < 400) {
 		let hint = trim(replace('' + (errText || ''), /[\r\n]+/g, ' '));
+		if (rc == 28) {
+			return {
+				ok: false,
+				error: 'upstream_timeout',
+				curl_rc: rc,
+				http_code: httpCode,
+				detail: '上游响应传输超时 (curl exit 28)'
+			};
+		}
+		if (rc == 63) {
+			return {
+				ok: false,
+				error: 'response_too_large',
+				curl_rc: rc,
+				http_code: httpCode,
+				detail: '上游响应体积超过 256 KB 上限 (curl exit 63)'
+			};
+		}
 		return {
 			ok: false,
 			error: 'upstream_request_failed',
 			curl_rc: rc,
-			http_code: 0,
+			http_code: httpCode,
 			detail: length(hint) ? substr(hint, 0, 200) : ('网络请求失败 (curl exit ' + rc + ')')
 		};
 	}
@@ -1246,13 +1337,15 @@ const methods = {
 			let shScript = 'umask 077; '
 				+ 'JDIR=' + shellSq(jobDir) + '; '
 				+ 'trap \'rm -f "$JDIR/curl.cfg" "$JDIR/body.json"\' EXIT HUP INT TERM; '
+				+ '[ -f "$JDIR/cancelled" ] && exit 0; '
 				+ 'curl -sS --proto =http,https --max-redirs 0 --max-filesize 262144 '
 				+ '-K "$JDIR/curl.cfg" -X POST --data-binary "@$JDIR/body.json" '
 				+ '-o "$JDIR/out.json" -w \'%{http_code}\' >"$JDIR/code.txt" 2>"$JDIR/err.txt" </dev/null & '
-				+ 'CPID=$!; printf \'%s\\n\' "$CPID" > "$JDIR/pid"; '
+				+ 'CPID=$!; printf \'%s\\n\' "$CPID" > "$JDIR/pid" 2>/dev/null; '
 				+ 'wait "$CPID"; RC=$?; '
+				+ '[ -f "$JDIR/cancelled" ] || [ ! -d "$JDIR" ] && exit 0; '
 				+ 'HTTP=$(cat "$JDIR/code.txt" 2>/dev/null || echo 0); '
-				+ 'printf \'%s\\n%s\\n\' "$RC" "$HTTP" > "$JDIR/done.tmp" && mv -f "$JDIR/done.tmp" "$JDIR/done.flag"';
+				+ 'printf \'%s\\n%s\\n\' "$RC" "$HTTP" > "$JDIR/done.tmp" 2>/dev/null && mv -f "$JDIR/done.tmp" "$JDIR/done.flag" 2>/dev/null';
 
 			let p = popen('(' + shScript + ') </dev/null >/dev/null 2>&1 &', 'r');
 			if (!p) {
@@ -1303,8 +1396,21 @@ const methods = {
 
 			let tout = (meta && meta.tout) ? parseIntSafe(meta.tout, 45) : 45;
 			if (elapsed > tout + 15) {
+				let pto = isJobPidAlive(jobDir, jid);
+				if (pto.alive) system(['kill', '-TERM', pto.pid]);
 				removeDirRecursive(jobDir);
 				return { ok: false, status: 'error', error: 'job_timeout', detail: '上游响应超时，已自动清理任务' };
+			}
+
+			if (elapsed >= 2) {
+				let pinfo = isJobPidAlive(jobDir, jid);
+				if (pinfo.known && !pinfo.alive) {
+					let doneCheck = readfile(jobDir + '/done.flag');
+					if (doneCheck == null || length(doneCheck) == 0) {
+						removeDirRecursive(jobDir);
+						return { ok: false, status: 'error', error: 'job_crashed', detail: '后台请求进程已意外终止' };
+					}
+				}
 			}
 
 			return { ok: true, status: 'running', elapsed_sec: elapsed };
@@ -1324,14 +1430,12 @@ const methods = {
 			if (!st || st.type != 'directory')
 				return { ok: true, cancelled: false };
 
-			let pidStr = trim(readfile(jobDir + '/pid') || '');
+			writePrivateExcl(jobDir + '/cancelled', '1');
+			let pinfo = isJobPidAlive(jobDir, jid);
 			let killed = false;
-			if (match(pidStr, /^[0-9]+$/)) {
-				let cmdline = readfile('/proc/' + pidStr + '/cmdline') || '';
-				if (index(cmdline, 'curl') >= 0 && index(cmdline, jid) >= 0) {
-					system(['kill', '-TERM', pidStr]);
-					killed = true;
-				}
+			if (pinfo.alive) {
+				system(['kill', '-TERM', pinfo.pid]);
+				killed = true;
 			}
 			removeDirRecursive(jobDir);
 			return { ok: true, cancelled: killed };
